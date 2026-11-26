@@ -31,6 +31,7 @@ class GeoIPLookup:
     _instance = None
     GEOIP_DB_PATHS = [
         os.path.expanduser("~/.config/opensnitch/GeoLite2-City.mmdb"),
+        os.path.expanduser("~/.config/opensnitch/dbip-city-lite.mmdb"),
         "/usr/share/GeoIP/GeoLite2-City.mmdb",
         "/var/lib/GeoIP/GeoLite2-City.mmdb",
         "/usr/local/share/GeoIP/GeoLite2-City.mmdb",
@@ -43,13 +44,39 @@ class GeoIPLookup:
         return cls._instance
 
     _CACHE_MAX = 10000
+    _DISK_CACHE_PATH = os.path.expanduser("~/.config/opensnitch/geoip_cache.json")
 
     def __init__(self):
         self._reader = None
         self._has_local_db = False
         self._cache = OrderedDict()
         self._cache_lock = threading.Lock()
+        self._load_disk_cache()
         self._load_local_db()
+        self._disk_dirty = 0
+
+    def _load_disk_cache(self):
+        try:
+            if os.path.isfile(self._DISK_CACHE_PATH):
+                with open(self._DISK_CACHE_PATH) as f:
+                    data = json.load(f)
+                for ip, result in data.items():
+                    self._cache[ip] = result
+                if len(self._cache) > self._CACHE_MAX:
+                    while len(self._cache) > self._CACHE_MAX:
+                        self._cache.popitem(last=False)
+        except Exception:
+            pass
+
+    def _save_disk_cache(self):
+        try:
+            with self._cache_lock:
+                data = dict(self._cache)
+            os.makedirs(os.path.dirname(self._DISK_CACHE_PATH), exist_ok=True)
+            with open(self._DISK_CACHE_PATH, 'w') as f:
+                json.dump(data, f, separators=(',', ':'))
+        except Exception:
+            pass
 
     def _load_local_db(self):
         if not GEOIP_AVAILABLE:
@@ -96,6 +123,10 @@ class GeoIPLookup:
         self._cache[ip] = result
         if len(self._cache) > self._CACHE_MAX:
             self._cache.popitem(last=False)
+        self._disk_dirty += 1
+        if self._disk_dirty >= 50:
+            self._disk_dirty = 0
+            threading.Thread(target=self._save_disk_cache, daemon=True).start()
 
     def lookup(self, ip):
         if not ip or self._is_private_ip(ip):
@@ -140,7 +171,7 @@ class GeoIPLookup:
             import urllib.request
             url = f"http://ip-api.com/json/{ip}?fields=status,lat,lon,city,country,countryCode"
             req = urllib.request.Request(url, headers={'User-Agent': 'OpenSnitch/1.0'})
-            with urllib.request.urlopen(req, timeout=3) as resp:
+            with urllib.request.urlopen(req, timeout=2) as resp:
                 data = json.loads(resp.read().decode())
                 if data.get('status') == 'success':
                     return {
@@ -187,7 +218,7 @@ class GeoIPLookup:
                 headers={'Content-Type': 'application/json', 'User-Agent': 'OpenSnitch/1.0'},
                 method='POST'
             )
-            with urllib.request.urlopen(req, timeout=5) as resp:
+            with urllib.request.urlopen(req, timeout=3) as resp:
                 data = json.loads(resp.read().decode())
                 for i, item in enumerate(data):
                     if item.get('status') == 'success':
@@ -289,8 +320,20 @@ class _MapCanvas(QtWidgets.QWidget):
 
         self._base_cache = None
         self._base_cache_key = None
+        self._is_loading = True
+        self._load_progress = 0.0
+        self._load_text = "Loading connections…"
         self.setMouseTracking(True)
         self.setFocusPolicy(QtCore.Qt.FocusPolicy.WheelFocus)
+
+    def set_loading(self, loading):
+        self._is_loading = loading
+
+    def set_loading_progress(self, resolved, total):
+        if total > 0:
+            self._load_progress = min(resolved / total, 1.0)
+            self._load_text = f"Resolving locations… {resolved}/{total}"
+        self.update()
 
     def _viewport(self):
         """Return (lon_min, lon_max, lat_min, lat_max) of visible area."""
@@ -720,7 +763,45 @@ class _MapCanvas(QtWidgets.QWidget):
         if self._tooltip_key and self._tooltip_key in self._markers:
             self._draw_tooltip(p)
 
+        # loading overlay
+        if self._is_loading:
+            self._draw_loading(p, w, h)
+
         p.end()
+
+    def _draw_loading(self, p, w, h):
+        bar_w = min(260, w - 40)
+        bar_h = 6
+        bar_x = (w - bar_w) / 2
+        bar_y = h / 2 + 16
+
+        bg = QtGui.QColor(24, 24, 37, 200)
+        panel_w = bar_w + 40
+        panel_h = 56
+        panel_x = (w - panel_w) / 2
+        panel_y = bar_y - 32
+        p.setPen(QtCore.Qt.PenStyle.NoPen)
+        p.setBrush(bg)
+        p.drawRoundedRect(QtCore.QRectF(panel_x, panel_y, panel_w, panel_h), 10, 10)
+
+        font = QtGui.QFont()
+        font.setPointSize(9)
+        font.setWeight(QtGui.QFont.Weight.Medium)
+        p.setFont(font)
+        p.setPen(self.TEXT_DIM)
+        p.drawText(QtCore.QRectF(panel_x, panel_y + 6, panel_w, 20),
+                   QtCore.Qt.AlignmentFlag.AlignCenter, self._load_text)
+
+        # track background
+        p.setPen(QtCore.Qt.PenStyle.NoPen)
+        p.setBrush(QtGui.QColor("#45475a"))
+        p.drawRoundedRect(QtCore.QRectF(bar_x, bar_y, bar_w, bar_h), 3, 3)
+
+        # progress fill
+        if self._load_progress > 0:
+            fill_w = bar_w * self._load_progress
+            p.setBrush(QtGui.QColor("#89b4fa"))
+            p.drawRoundedRect(QtCore.QRectF(bar_x, bar_y, fill_w, bar_h), 3, 3)
 
     def _draw_tooltip(self, p):
         m = self._markers[self._tooltip_key]
@@ -866,13 +947,27 @@ class WorldMapWidget(QtWidgets.QWidget):
         self._home_set = False
         self._allowed_count = 0
         self._blocked_count = 0
+        self._loading = True
+        self._resolved_count = 0
+        self._total_queued = 0
         layout.addWidget(self._canvas)
 
         self._pending_queue = []
         self._flush_timer = QtCore.QTimer(self)
         self._flush_timer.setSingleShot(True)
-        self._flush_timer.setInterval(100)
+        self._flush_timer.setInterval(150)
         self._flush_timer.timeout.connect(self._flush_pending)
+
+        self._repaint_timer = QtCore.QTimer(self)
+        self._repaint_timer.setSingleShot(True)
+        self._repaint_timer.setInterval(200)
+        self._repaint_timer.timeout.connect(self._do_repaint)
+        self._repaint_pending = False
+
+        self._loading_timer = QtCore.QTimer(self)
+        self._loading_timer.setSingleShot(True)
+        self._loading_timer.setInterval(3000)
+        self._loading_timer.timeout.connect(self._finish_loading)
 
         self._worker_thread = QtCore.QThread(self)
         self._worker = _GeoWorker(self._geoip)
@@ -887,22 +982,43 @@ class WorldMapWidget(QtWidgets.QWidget):
         self._home_set = True
         self._canvas.set_home(lat, lon)
 
+    _QUEUE_MAX = 2000
+
     def add_connection(self, conn_id, dst_ip, action, process, dst_host=""):
+        if len(self._pending_queue) >= self._QUEUE_MAX:
+            self._pending_queue = self._pending_queue[-(self._QUEUE_MAX // 2):]
         self._pending_queue.append((conn_id, dst_ip, action, process, dst_host))
+        self._total_queued += 1
         if not self._flush_timer.isActive():
             self._flush_timer.start()
+
+    _FLUSH_MAX = 200
 
     def _flush_pending(self):
         if not self._pending_queue:
             return
-        batch = self._pending_queue[:]
-        self._pending_queue.clear()
+        batch = self._pending_queue[:self._FLUSH_MAX]
+        self._pending_queue = self._pending_queue[self._FLUSH_MAX:]
         self._resolve_batch_signal.emit(batch)
+        if self._pending_queue:
+            self._flush_timer.start()
+
+    def _finish_loading(self):
+        if self._loading:
+            self._loading = False
+            self._canvas.set_loading(False)
+            self._canvas.update()
 
     @QtCore.pyqtSlot(list)
     def _on_batch_resolved(self, results):
         if not self._home_set:
             self._try_set_home()
+
+        self._resolved_count += len(results)
+        if self._loading:
+            self._canvas.set_loading_progress(self._resolved_count, self._total_queued)
+            if not self._pending_queue:
+                self._loading_timer.start()
 
         for conn_id, dst_ip, action, process, dst_host, geo in results:
             if geo is None:
@@ -927,6 +1043,13 @@ class WorldMapWidget(QtWidgets.QWidget):
             })
 
         self._canvas.set_counts(self._allowed_count, self._blocked_count)
+        if not self._repaint_pending:
+            self._repaint_pending = True
+            self._repaint_timer.start()
+
+    def _do_repaint(self):
+        self._repaint_pending = False
+        self._canvas._invalidate_cache()
         self._canvas.update()
 
     def _try_set_home(self):
@@ -952,5 +1075,6 @@ class WorldMapWidget(QtWidgets.QWidget):
         return True
 
     def cleanup(self):
+        self._geoip._save_disk_cache()
         self._worker_thread.quit()
         self._worker_thread.wait(2000)
