@@ -1,6 +1,7 @@
 import os
 import json
 import threading
+from collections import Counter, OrderedDict
 from PyQt6 import QtCore, QtWidgets, QtGui
 from PyQt6.QtNetwork import QNetworkAccessManager, QNetworkRequest, QNetworkReply
 
@@ -41,10 +42,12 @@ class GeoIPLookup:
             cls._instance = cls()
         return cls._instance
 
+    _CACHE_MAX = 10000
+
     def __init__(self):
         self._reader = None
         self._has_local_db = False
-        self._cache = {}
+        self._cache = OrderedDict()
         self._cache_lock = threading.Lock()
         self._load_local_db()
 
@@ -88,25 +91,32 @@ class GeoIPLookup:
             return True
         return False
 
+    def _cache_store(self, ip, result):
+        """Store in LRU cache — caller must hold _cache_lock."""
+        self._cache[ip] = result
+        if len(self._cache) > self._CACHE_MAX:
+            self._cache.popitem(last=False)
+
     def lookup(self, ip):
         if not ip or self._is_private_ip(ip):
             return None
 
         with self._cache_lock:
             if ip in self._cache:
+                self._cache.move_to_end(ip)
                 return self._cache[ip]
 
         if self._has_local_db:
             result = self._lookup_local(ip)
             if result:
                 with self._cache_lock:
-                    self._cache[ip] = result
+                    self._cache_store(ip, result)
                 return result
 
         result = self._lookup_api(ip)
         if result:
             with self._cache_lock:
-                self._cache[ip] = result
+                self._cache_store(ip, result)
         return result
 
     def _lookup_local(self, ip):
@@ -162,7 +172,7 @@ class GeoIPLookup:
                 if r:
                     results[ip] = r
                     with self._cache_lock:
-                        self._cache[ip] = r
+                        self._cache_store(ip, r)
             return results
 
         if not uncached:
@@ -191,7 +201,7 @@ class GeoIPLookup:
                         }
                         results[ip] = r
                         with self._cache_lock:
-                            self._cache[ip] = r
+                            self._cache_store(ip, r)
         except Exception:
             pass
 
@@ -229,8 +239,27 @@ class _MapCanvas(QtWidgets.QWidget):
             with open(data_path) as f:
                 raw = json.load(f)
             for c in raw:
-                total_pts = sum(len(poly) for poly in c.get('p', []))
+                total_pts = 0
+                min_lon = min_lat = float('inf')
+                max_lon = max_lat = float('-inf')
+                paths = []
+                for poly in c.get('p', []):
+                    total_pts += len(poly)
+                    path = QtGui.QPainterPath()
+                    for i, (lon, lat) in enumerate(poly):
+                        if lon < min_lon: min_lon = lon
+                        if lon > max_lon: max_lon = lon
+                        if lat < min_lat: min_lat = lat
+                        if lat > max_lat: max_lat = lat
+                        if i == 0:
+                            path.moveTo(lon, lat)
+                        else:
+                            path.lineTo(lon, lat)
+                    path.closeSubpath()
+                    paths.append(path)
                 c['_size'] = total_pts
+                c['_paths'] = paths
+                c['_bbox'] = (min_lon, max_lon, min_lat, max_lat) if total_pts > 0 else None
             cls._COUNTRIES = raw
         else:
             cls._COUNTRIES = []
@@ -399,21 +428,27 @@ class _MapCanvas(QtWidgets.QWidget):
             if 0 <= x <= w:
                 p.drawLine(QtCore.QPointF(x, 0), QtCore.QPointF(x, h))
 
-        # countries
-        border_width = 0.6 if self._zoom < 4 else 1.0
-        p.setPen(QtGui.QPen(self.LAND_BORDER, border_width))
-        p.setBrush(QtGui.QBrush(self.LAND))
-        for country in self._COUNTRIES:
-            for poly in country.get('p', []):
-                path = QtGui.QPainterPath()
-                for i, (lon, lat) in enumerate(poly):
-                    x, y = self._lonlat_to_xy(lon, lat)
-                    if i == 0:
-                        path.moveTo(x, y)
-                    else:
-                        path.lineTo(x, y)
-                path.closeSubpath()
-                p.drawPath(path)
+        # countries — pre-computed paths with viewport culling and painter transform
+        lon_span = vp[1] - vp[0]
+        lat_span = vp[3] - vp[2]
+        if lon_span > 0 and lat_span > 0:
+            geo_xform = QtGui.QTransform(
+                w / lon_span, 0.0,
+                0.0, -h / lat_span,
+                -vp[0] * w / lon_span, vp[3] * h / lat_span
+            )
+            border_pen = QtGui.QPen(self.LAND_BORDER, 0.6 if self._zoom < 4 else 1.0)
+            border_pen.setCosmetic(True)
+            p.setPen(border_pen)
+            p.setBrush(QtGui.QBrush(self.LAND))
+            p.setWorldTransform(geo_xform)
+            for country in self._COUNTRIES:
+                bbox = country.get('_bbox')
+                if bbox and (bbox[1] < vp[0] or bbox[0] > vp[1] or bbox[3] < vp[2] or bbox[2] > vp[3]):
+                    continue
+                for path in country.get('_paths', []):
+                    p.drawPath(path)
+            p.setWorldTransform(QtGui.QTransform())
 
         # country labels — zoom-dependent, collision-aware
         min_size = self._label_min_size()
@@ -577,16 +612,19 @@ class _MapCanvas(QtWidgets.QWidget):
         # cached base
         p.drawPixmap(0, 0, self._base_cache)
 
-        # arcs from home
+        # arcs from home — skip off-screen endpoints
         if self._home:
             hx, hy = self._lonlat_to_xy(self._home[1], self._home[0])
             for m in self._markers.values():
+                mx, my = self._lonlat_to_xy(m['lon'], m['lat'])
+                if mx < -50 or mx > w + 50 or my < -50 or my > h + 50:
+                    if hx < -50 or hx > w + 50 or hy < -50 or hy > h + 50:
+                        continue
                 color = QtGui.QColor(m['color'])
                 color.setAlpha(60)
                 pen = QtGui.QPen(color, 1.0)
                 pen.setDashPattern([4, 6])
                 p.setPen(pen)
-                mx, my = self._lonlat_to_xy(m['lon'], m['lat'])
                 path = QtGui.QPainterPath()
                 path.moveTo(hx, hy)
                 cx = (hx + mx) / 2
@@ -699,7 +737,6 @@ class _MapCanvas(QtWidgets.QWidget):
         ip_line = conns[0].get('ip', '') if conns else ''
 
         # aggregate duplicate connections
-        from collections import Counter
         conn_counts = Counter()
         conn_action = {}
         for c in conns:

@@ -1,7 +1,7 @@
 import os
 import datetime
 from PyQt6 import QtCore, QtWidgets, QtGui
-from PyQt6.QtSql import QSqlQuery
+from PyQt6.QtSql import QSqlDatabase, QSqlQuery
 
 
 class _ChartColors:
@@ -708,8 +708,83 @@ class _ProtocolWidget(_SkeletonMixin, QtWidgets.QWidget):
         p.end()
 
 
+class _DashboardWorker(QtCore.QObject):
+    """Runs dashboard queries off the main thread."""
+    results_ready = QtCore.pyqtSignal(dict)
+
+    def __init__(self, db_path):
+        super().__init__()
+        self._db_path = db_path
+        self._db = None
+        self._conn_name = "dashboard_worker"
+
+    @QtCore.pyqtSlot()
+    def init_db(self):
+        self._db = QSqlDatabase.addDatabase("QSQLITE", self._conn_name)
+        self._db.setDatabaseName(self._db_path)
+        self._db.setConnectOptions("QSQLITE_OPEN_READONLY")
+        self._db.open()
+
+    @QtCore.pyqtSlot(str)
+    def run_queries(self, cutoff):
+        if not self._db or not self._db.isOpen():
+            self.results_ready.emit({})
+            return
+        results = {}
+        q = QSqlQuery(self._db)
+
+        q.exec(
+            "SELECT substr(time, 1, 13) as hour, action, COUNT(*) "
+            "FROM connections WHERE time >= '{}' GROUP BY hour, action ORDER BY hour".format(cutoff)
+        )
+        rows = []
+        while q.next():
+            rows.append((q.value(0), q.value(1), q.value(2)))
+        results['timeline'] = rows
+
+        q.exec(
+            "SELECT process, COUNT(*) as cnt FROM connections "
+            "GROUP BY process ORDER BY cnt DESC LIMIT 8"
+        )
+        rows = []
+        while q.next():
+            rows.append((q.value(0) or "unknown", q.value(1)))
+        results['top_apps'] = rows
+
+        q.exec(
+            "SELECT COALESCE(NULLIF(dst_host,''), dst_ip) as dest, COUNT(*) as cnt "
+            "FROM connections GROUP BY dest ORDER BY cnt DESC LIMIT 8"
+        )
+        rows = []
+        while q.next():
+            rows.append((q.value(0) or "unknown", q.value(1)))
+        results['top_dests'] = rows
+
+        q.exec(
+            "SELECT protocol, COUNT(*) as cnt FROM connections "
+            "GROUP BY protocol ORDER BY cnt DESC LIMIT 6"
+        )
+        rows = []
+        while q.next():
+            rows.append((q.value(0) or "other", q.value(1)))
+        results['protocols'] = rows
+
+        q.exec(
+            "SELECT dst_port, COUNT(*) as cnt FROM connections "
+            "GROUP BY dst_port ORDER BY cnt DESC LIMIT 8"
+        )
+        rows = []
+        while q.next():
+            rows.append((str(q.value(0)), q.value(1)))
+        results['top_ports'] = rows
+
+        self.results_ready.emit(results)
+
+
 class DashboardTab(QtWidgets.QWidget):
     """Full dashboard tab with charts — queries the connections DB."""
+    _run_queries_signal = QtCore.pyqtSignal(str)
+    _init_worker_signal = QtCore.pyqtSignal()
 
     def __init__(self, db=None, parent=None):
         super().__init__(parent)
@@ -723,7 +798,7 @@ class DashboardTab(QtWidgets.QWidget):
         # top row: timeline + donut
         top = QtWidgets.QHBoxLayout()
         self._timeline = _TimelineWidget("Connection Activity")
-        self._timeline.time_format_changed.connect(self._update_timeline)
+        self._timeline.time_format_changed.connect(self._reformat_timeline)
         self._donut = _DonutWidget("Allow / Block")
         self._donut.setMaximumWidth(220)
         top.addWidget(self._timeline, 3)
@@ -750,6 +825,22 @@ class DashboardTab(QtWidgets.QWidget):
         self._refresh_timer.timeout.connect(self.refresh)
         self._refresh_timer.setInterval(10000)
 
+        self._cached_timeline = []
+        self._worker = None
+        self._worker_thread = None
+        self._worker_busy = False
+        if db and db.isOpen():
+            db_path = db.databaseName()
+            if db_path and db_path != ':memory:':
+                self._worker_thread = QtCore.QThread(self)
+                self._worker = _DashboardWorker(db_path)
+                self._worker.moveToThread(self._worker_thread)
+                self._init_worker_signal.connect(self._worker.init_db)
+                self._run_queries_signal.connect(self._worker.run_queries)
+                self._worker.results_ready.connect(self._on_results)
+                self._worker_thread.start()
+                self._init_worker_signal.emit()
+
     def showEvent(self, event):
         super().showEvent(event)
         self.refresh()
@@ -760,6 +851,13 @@ class DashboardTab(QtWidgets.QWidget):
         self._refresh_timer.stop()
 
     def refresh(self):
+        if self._worker:
+            if self._worker_busy:
+                return
+            self._worker_busy = True
+            cutoff = (datetime.datetime.now() - datetime.timedelta(hours=24)).strftime("%Y-%m-%d %H")
+            self._run_queries_signal.emit(cutoff)
+            return
         if self._db is None or not self._db.isOpen():
             return
         self._update_timeline()
@@ -779,6 +877,61 @@ class DashboardTab(QtWidgets.QWidget):
                 row.append(q.value(i))
             rows.append(row)
         return rows
+
+    def _on_results(self, results):
+        self._worker_busy = False
+        self._cached_timeline = results.get('timeline', [])
+        self._process_timeline(self._cached_timeline)
+        self._top_apps.set_data(results.get('top_apps', []))
+        self._top_dests.set_data(results.get('top_dests', []))
+        self._protocols.set_data(results.get('protocols', []))
+        port_names = {'443': '443 HTTPS', '80': '80 HTTP', '53': '53 DNS',
+                      '22': '22 SSH', '993': '993 IMAPS', '587': '587 SMTP',
+                      '8443': '8443 HTTPS', '5222': '5222 XMPP'}
+        items = [(port_names.get(p, p), c) for p, c in results.get('top_ports', [])]
+        self._top_ports.set_data(items)
+
+    def _process_timeline(self, rows):
+        hours = {}
+        for hour, action, count in rows:
+            if hour not in hours:
+                hours[hour] = {'allowed': 0, 'blocked': 0}
+            if action and action.lower() in ('deny', 'drop', 'reject'):
+                hours[hour]['blocked'] += count
+            else:
+                hours[hour]['allowed'] += count
+
+        now = datetime.datetime.now().replace(minute=0, second=0, microsecond=0)
+        all_hours = []
+        for i in range(23, -1, -1):
+            all_hours.append(now - datetime.timedelta(hours=i))
+
+        use_12h = self._timeline._use_12h
+        allowed, blocked, formatted, has_data = [], [], [], []
+        for dt in all_hours:
+            key_space = dt.strftime("%Y-%m-%d %H")
+            key_t = dt.strftime("%Y-%m-%dT%H")
+            data = hours.get(key_space) or hours.get(key_t)
+            if data:
+                allowed.append(data['allowed'])
+                blocked.append(data['blocked'])
+                has_data.append(True)
+            else:
+                allowed.append(0)
+                blocked.append(0)
+                has_data.append(False)
+            if use_12h:
+                formatted.append(dt.strftime("%-I:%M %p"))
+            else:
+                formatted.append(dt.strftime("%H:%M"))
+        self._timeline.set_data(allowed, blocked, formatted, has_data)
+        self._donut.set_data(sum(allowed), sum(blocked))
+
+    def _reformat_timeline(self):
+        if self._cached_timeline:
+            self._process_timeline(self._cached_timeline)
+        elif self._db and self._db.isOpen():
+            self._update_timeline()
 
     def _update_timeline(self):
         cutoff = (datetime.datetime.now() - datetime.timedelta(hours=24)).strftime("%Y-%m-%d %H")

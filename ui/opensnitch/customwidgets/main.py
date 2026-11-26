@@ -74,7 +74,7 @@ class ConnectionsTableModel(QStandardItemModel):
     map = []
     rangeSize = 1000
     #all unique/distinct values for each column will be stored here
-    distinct = {'time':[], 'process':[], 'dst_host':[], 'dst_ip':[], 'dst_port':[], 'rule':[], 'node':[], 'protocol':[]}
+    distinct = {'time':set(), 'process':set(), 'dst_host':set(), 'dst_ip':set(), 'dst_port':set(), 'rule':set(), 'node':set(), 'protocol':set()}
     #what was the last rowid\time when the distinct value were updates
     distinctLastRowId = 0
     distinctLastUpdateTime = time.time()
@@ -217,15 +217,14 @@ class ConnectionsTableModel(QStandardItemModel):
         if (self.maxRowId < self.distinctLastRowId):
             #the db has been cleared, re-init the values
             self.distinctLastRowId = 0
-            self.distinct = {'time':[], 'process':[], 'dst_host':[], 'dst_ip':[], 'dst_port':[], 'rule':[], 'node':[], 'protocol':[]}
+            self.distinct = {'time':set(), 'process':set(), 'dst_host':set(), 'dst_ip':set(), 'dst_port':set(), 'rule':set(), 'node':set(), 'protocol':set()}
         q = QSqlQuery(self.db)
         q.setForwardOnly(True)
         for column in self.distinct.keys():
             q.exec('SELECT DISTINCT ' + column + ' FROM connections WHERE rowid>'
             + str(self.distinctLastRowId) + ' AND rowid<=' + str(self.maxRowId))
             while q.next():
-                if q.value(0) not in self.distinct[column]:
-                    self.distinct[column].append(q.value(0))
+                self.distinct[column].add(q.value(0))
         self.distinctLastRowId =self.maxRowId
         self.distinctLastUpdateTime = time.time()
 
