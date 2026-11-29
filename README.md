@@ -34,6 +34,12 @@
  * Manage [multiple nodes](https://github.com/evilsocket/opensnitch/wiki/Nodes) from a centralized GUI.
  * [SIEM integration](https://github.com/evilsocket/opensnitch/wiki/SIEM-integration)
 
+## Alternative UIs
+
+The UI is a gRPC server: `opensnitchd` connects to it, not the other way around. The service, lifecycle and compatibility notes are documented in [docs/ui-protocol.md](docs/ui-protocol.md), for anyone building a frontend in another language or toolkit.
+
+[Snitch](https://github.com/mayankmohan1992/omarchy-snitch) is a native Qt Quick reference implementation built for Omarchy. The Python UI remains the default.
+
 ## Download
 
 Download deb/rpm packages for your system from https://github.com/evilsocket/opensnitch/releases
