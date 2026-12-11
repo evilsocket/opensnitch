@@ -1,6 +1,7 @@
 from slugify import slugify
 import os
 import ipaddress
+import re
 
 from PyQt6.QtCore import QCoreApplication as QC
 
@@ -310,8 +311,7 @@ def get_combo_operator(data, comboText, con):
 
     elif data == constants.FIELD_APPIMAGE:
         appimage_bin = os.path.basename(con.process_path)
-        appimage_path = os.path.dirname(con.process_path).replace('.', r'\.')
-        appimage_path = appimage_path[0:len(constants.APPIMAGE_PREFIX)+7]
+        appimage_path = re.escape(os.path.dirname(con.process_path)[:len(constants.APPIMAGE_PREFIX)+6])
         # usually appimages add 6 random characters after the prefix, but
         # some appimages do not follow this rule (Eden appimage for example,
         # #1377).
