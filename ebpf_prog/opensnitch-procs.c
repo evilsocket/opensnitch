@@ -2,6 +2,7 @@
 
 #include "common.h"
 #include <net/sock.h>
+#include <linux/version.h>
 
 struct {
     // Since kernel 5.8
@@ -14,11 +15,72 @@ struct {
 } events SEC(".maps");
 
 struct {
-    __uint(type, BPF_MAP_TYPE_HASH);
+    __uint(type, BPF_MAP_TYPE_LRU_HASH);
     __type(key, u64);
     __type(value, struct data_t);
     __uint(max_entries, 1024);
 } execMap SEC(".maps");
+
+/*
+ * The table's key is the process's thread-group id alone.
+ *
+ * bpf_get_current_pid_tgid() returns the thread id in its low half.  When a
+ * program calls execve from a thread that is not its leader, that thread id
+ * differs from the group id: the entry is stored under (group, thread), while
+ * the exit tracepoint of the process, which is led by the group id, looks the
+ * entry up under (group, group) and finds nothing.  The entry is then never
+ * deleted, and the table fills with the entries of programs that ended.
+ */
+static __always_inline u64 exec_key(void)
+{
+    return bpf_get_current_pid_tgid() >> 32;
+}
+
+/*
+ * Whether this task is the last one of its thread group, which is the only
+ * exit at which a program's entry has to leave the table.
+ *
+ * sched_process_exit fires for every task that ends, a thread of a live
+ * process among them, so the exit handler asks this before it reports the
+ * process's exit and deletes its entry.
+ */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 16, 0)
+/*
+ * The entry sched_process_exit writes.  Since 6.16 the tracepoint carries the
+ * bool it is handed, as its last field, after comm, pid and prio; a reader of
+ * the trace entry reads it there.
+ */
+struct trace_sched_process_exit {
+    struct trace_ev_common ext;
+    char comm[TASK_COMM_LEN];
+    int pid;
+    int prio;
+    bool group_dead;
+};
+
+static __always_inline bool ends_thread_group(struct pt_regs *ctx)
+{
+    return ((struct trace_sched_process_exit *)ctx)->group_dead;
+}
+#else
+/*
+ * Before 6.16 the tracepoint carries no such value, so the same question is
+ * asked of the task itself: do_exit() decrements signal->live before the
+ * tracepoint fires, and it is zero only for the group's last task.
+ */
+static __always_inline bool ends_thread_group(struct pt_regs *ctx)
+{
+    struct task_struct *task = (struct task_struct *)bpf_get_current_task();
+    struct signal_struct *signal = NULL;
+    int live = 0;
+
+    (void)ctx;
+    bpf_probe_read(&signal, sizeof(signal), &task->signal);
+    if (signal == NULL) { return false; }
+    bpf_probe_read(&live, sizeof(live), &signal->live);
+    return live == 0;
+}
+#endif
 
 static __always_inline void new_event(struct data_t* data)
 {
@@ -43,7 +105,7 @@ static __always_inline void new_event(struct data_t* data)
  */
 static __always_inline void __handle_exit_execve(struct trace_sys_exit_execve *ctx)
 {
-    u64 pid_tgid = bpf_get_current_pid_tgid();
+    u64 pid_tgid = exec_key();
     struct data_t *proc = (struct data_t *)bpf_map_lookup_elem(&execMap, &pid_tgid);
     // don't delete the pid from execMap here, delegate it to sched_process_exit
     if (proc == NULL) { return; }
@@ -66,13 +128,16 @@ static __always_inline void __handle_exit_execve(struct trace_sys_exit_execve *c
 SEC("tracepoint/sched/sched_process_exit")
 int tracepoint__sched_sched_process_exit(struct pt_regs *ctx)
 {
-    u64 pid_tgid = bpf_get_current_pid_tgid();
+    u64 pid_tgid = exec_key();
     struct data_t *proc = (struct data_t *)bpf_map_lookup_elem(&execMap, &pid_tgid);
     // if the pid is not in execMap cache (because it's not of a pid we've
     // previously intercepted), do not send the event to userspace, because
     // we won't do anything with it and it consumes CPU cycles (too much in some
     // scenarios).
     if (proc == NULL) { return 0; }
+    // a thread that is not its group's last ends while its program runs on, so
+    // it is no exit of the program: leave the entry, and report nothing.
+    if (!ends_thread_group(ctx)) { return 0; }
 
     int zero = 0;
     struct data_t *data = (struct data_t *)bpf_map_lookup_elem(&heapstore, &zero);
@@ -133,7 +198,7 @@ int tracepoint__syscalls_sys_enter_execve(struct trace_sys_enter_execve* ctx)
         data->args_count++;
     }
 
-    u64 pid_tgid = bpf_get_current_pid_tgid();
+    u64 pid_tgid = exec_key();
     // in case of failure adding the item to the map, send it directly
     if (bpf_map_update_elem(&execMap, &pid_tgid, data, BPF_ANY) != 0) {
 
@@ -197,7 +262,7 @@ int tracepoint__syscalls_sys_enter_execveat(struct trace_sys_enter_execveat* ctx
         data->args_count++;
     }
 
-    u64 pid_tgid = bpf_get_current_pid_tgid();
+    u64 pid_tgid = exec_key();
     if (bpf_map_update_elem(&execMap, &pid_tgid, data, BPF_ANY) != 0) {
 
         bpf_ringbuf_output(&events, data, sizeof(*data), 0);
