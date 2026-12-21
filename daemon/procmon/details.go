@@ -27,11 +27,17 @@ import (
 var socketsRegex, _ = regexp.Compile(`socket:\[([0-9]+)\]`)
 var pageSize = int64(os.Getpagesize())
 
+// maxTreeDepth bounds how many ancestors one Process serializes in Tree.
+// Rules match on the Parent chain, not on Tree, so the full chain stays
+// available while each exec only copies a fixed number of Tree entries.
+const maxTreeDepth = 32
+
 // GetParent obtains the information of this process' parent.
 func (p *Process) GetParent() {
-	hasParent := p.Parent != nil
-
-	if hasParent && p.ID == 1 {
+	// A cached parent already owns its ancestor chain. Copying it once and
+	// stopping here keeps each process's chain O(1) instead of re-walking
+	// every ancestor on every exec.
+	if p.Parent != nil && (p.ID == 1 || p.Parent.ID == 1 || p.Parent.Parent != nil || p.Parent.PPID == 0) {
 		return
 	}
 
@@ -42,7 +48,9 @@ func (p *Process) GetParent() {
 	it, found := EventsCache.IsInStoreByPID(p.PPID)
 	if found {
 		p.Parent = &it.Proc
-		p.Parent.GetParent()
+		if p.Parent.Parent == nil && p.Parent.ID != 1 && p.Parent.PPID != 0 {
+			p.Parent.GetParent()
+		}
 		return
 	}
 
@@ -58,7 +66,7 @@ func (p *Process) GetParent() {
 // BuildTree returns all the parents of this process.
 func (p *Process) BuildTree() {
 	items := len(p.Tree)
-	if items > 0 && p.Tree[items-1].Value == 1 {
+	if items >= maxTreeDepth || (items > 0 && p.Tree[items-1].Value == 1) {
 		return
 	}
 
@@ -68,7 +76,7 @@ func (p *Process) BuildTree() {
 			Key: p.Path, Value: uint32(p.ID),
 		},
 	)
-	for pp := p.Parent; pp != nil; pp = pp.Parent {
+	for pp := p.Parent; pp != nil && len(p.Tree) < maxTreeDepth; pp = pp.Parent {
 		// add the parents in reverse order, so when we iterate over them with the rules
 		// the first item is the most direct parent of the process.
 		p.Tree = append(p.Tree,
@@ -83,11 +91,15 @@ func (p *Process) TreeInsertItem(path string, pid int) {
 	p.Lock()
 	defer p.Unlock()
 
+	limit := len(p.Tree)
+	if limit > maxTreeDepth-1 {
+		limit = maxTreeDepth - 1
+	}
 	p.Tree = append(
 		[]*protocol.StringInt{{
 			Key: path, Value: uint32(pid),
 		}},
-		p.Tree...)
+		p.Tree[:limit]...)
 }
 
 // GetDetails collects information of a process.
