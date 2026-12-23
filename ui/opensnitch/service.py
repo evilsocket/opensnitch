@@ -208,7 +208,7 @@ class UIService(ui_pb2_grpc.UIServicer, QtWidgets.QGraphicsObject):
         self.off_image = QtGui.QPixmap(os.path.join(self._path, "res/icon-off.png"))
         self.off_icon = QtGui.QIcon()
         self.off_icon.addPixmap(self.off_image, QtGui.QIcon.Mode.Normal, QtGui.QIcon.State.Off)
-        self.white_image = QtGui.QPixmap(os.path.join(self._path, "res/icon-white.svg"))
+        self.white_image = QtGui.QPixmap(os.path.join(self._path, "res/icon-white.png"))
         self.white_icon = QtGui.QIcon()
         self.white_icon.addPixmap(self.white_image, QtGui.QIcon.Mode.Normal, QtGui.QIcon.State.Off)
         self.pause_image = QtGui.QPixmap(os.path.join(self._path, "res/icon-pause.png"))
