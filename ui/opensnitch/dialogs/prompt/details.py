@@ -1,7 +1,11 @@
+from html import escape
+
 from PyQt6 import QtGui
 from opensnitch.config import Config
 
 def render(node, detailsWidget, con):
+    # The details are HTML. Escape the text controlled by the process: an unescaped
+    # "3< file" would start a tag and hide the rest of the command line.
     tree = ""
     space = "&nbsp;"
     spaces = "&nbsp;"
@@ -13,7 +17,7 @@ def render(node, detailsWidget, con):
     except:
         pass
     for path in con.process_tree:
-        tree = "{0}<p>│{1}\t{2}{3}{4}</p>".format(tree, path.value, spaces, indicator, path.key)
+        tree = "{0}<p>│{1}\t{2}{3}{4}</p>".format(tree, path.value, spaces, indicator, escape(path.key))
         spaces += "&nbsp;" * 4
         indicator = "\\_ "
 
@@ -35,14 +39,14 @@ def render(node, detailsWidget, con):
 """.format(
 con.protocol.upper(),
 con.src_port, con.src_ip, con.dst_ip, con.dst_port,
-space * 6, con.process_path,
-" ".join(con.process_args),
-space * 6, con.process_cwd,
+space * 6, escape(con.process_path),
+escape(" ".join(con.process_args)),
+space * 6, escape(con.process_cwd),
 space * 7, con.process_checksums[Config.OPERAND_PROCESS_HASH_MD5],
 space * 9, con.user_id,
 space * 9, con.process_id,
 tree,
-"".join('<p>{}={}</p>'.format(key, value) for key, value in con.process_env.items())
+"".join('<p>{}={}</p>'.format(escape(key), escape(value)) for key, value in con.process_env.items())
 )
 
     detailsWidget.document().clear()

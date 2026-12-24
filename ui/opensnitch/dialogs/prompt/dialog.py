@@ -520,7 +520,7 @@ class PromptDialog(QtWidgets.QDialog, uic.loadUiType(DIALOG_UI_PATH)[0]):
 
         #if len(self._con.process_args) == 0 or self._con.process_args[0] == "":
 
-        self.cwdLabel.setToolTip("%s %s" % (QC.translate("popups", "Process launched from:"), con.process_cwd))
+        self.cwdLabel.setToolTip(utils.plain_tooltip("%s %s" % (QC.translate("popups", "Process launched from:"), con.process_cwd)))
         utils.set_elide_text(self.cwdLabel, con.process_cwd, max_size=32)
 
         pixmap = Icons.get_by_appname(app_icon)
