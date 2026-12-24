@@ -1,4 +1,5 @@
 from slugify import slugify
+import html
 import os
 import ipaddress
 
@@ -12,6 +13,13 @@ def truncate_text(text, max_size=64):
     if len(text) > max_size:
         text = text[:max_size] + "..."
     return text
+
+def plain_tooltip(text):
+    """Return a tooltip that shows text as is.
+    Qt guesses whether a tooltip is HTML. The <span> makes it always guess yes,
+    so that it decodes the escaped text.
+    """
+    return "<span>{0}</span>".format(html.escape(text))
 
 def set_elide_text(widget, text, max_size=64):
     text = truncate_text(text, max_size)
@@ -33,7 +41,10 @@ def get_popup_message(is_local, node, hostname, app_name, con):
     the pop-up dialog. Example:
         curl is connecting to www.opensnitch.io on TCP port 443
     """
-    app_name = truncate_text(app_name)
+    # The label renders HTML, and these values come from the process or the network.
+    app_name = html.escape(truncate_text(app_name))
+    hostname = html.escape(hostname)
+    dst_host = html.escape(con.dst_host)
 
     message = "<b>{0}</b>".format(app_name)
     if not is_local:
@@ -44,7 +55,7 @@ def get_popup_message(is_local, node, hostname, app_name, con):
         )
 
     msg_action = QC.translate("popups", "is connecting to <b>{0}</b> on {1} port {2}".format(
-        con.dst_host or con.dst_ip,
+        dst_host or con.dst_ip,
         con.protocol.upper(),
         con.dst_port )
     )
@@ -52,13 +63,13 @@ def get_popup_message(is_local, node, hostname, app_name, con):
     # icmp port is 0 (i.e.: no port)
     if con.dst_port == 0:
         msg_action = QC.translate("popups", "is connecting to <b>{0}</b>, {1}".format(
-            con.dst_host or con.dst_ip,
+            dst_host or con.dst_ip,
             con.protocol.upper() )
         )
 
     if con.dst_port == 53 and con.dst_ip != con.dst_host and con.dst_host != "":
         msg_action = QC.translate("popups", "is attempting to resolve <b>{0}</b> via {1}, {2} port {3}".format(
-            con.dst_host,
+            dst_host,
             con.dst_ip,
             con.protocol.upper(),
             con.dst_port)
@@ -71,7 +82,7 @@ def set_app_path(appPathLabel, app_name, app_args, con):
     # cmdline: telnet 1.1.1.1 (path: /usr/bin/telnet.netkit)
     # cmdline: /usr/bin/telnet.netkit 1.1.1.1 (the binary path is part of the cmdline args, no need to display it)
     if con.process_path != "" and len(con.process_args) >= 1 and con.process_path not in con.process_args:
-        appPathLabel.setToolTip("Process path: {0}".format(con.process_path))
+        appPathLabel.setToolTip(plain_tooltip("Process path: {0}".format(con.process_path)))
         if app_name.lower() == app_args:
             set_elide_text(appPathLabel, "%s" % con.process_path)
         else:
@@ -96,7 +107,7 @@ def set_app_args(argsLabel, app_name, app_args):
     if app_name.lower() != app_args:
         argsLabel.setVisible(True)
         set_elide_text(argsLabel, app_args, 256)
-        argsLabel.setToolTip(app_args)
+        argsLabel.setToolTip(plain_tooltip(app_args))
     else:
         argsLabel.setVisible(False)
         argsLabel.setText("")
