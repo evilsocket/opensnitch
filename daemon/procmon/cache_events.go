@@ -9,8 +9,7 @@ import (
 
 var (
 	// EventsCache is the cache of processes
-	EventsCache       *EventsStore
-	eventsCacheTicker *time.Ticker
+	EventsCache *EventsStore
 
 	// When we receive an Exit event, we'll delete it from cache if the PID is not alive.
 	// This TTL defines how much time we retain a PID on cache, before we receive
@@ -66,11 +65,6 @@ type EventsStore struct {
 
 // NewEventsStore creates a new store of events.
 func NewEventsStore() *EventsStore {
-	if eventsCacheTicker != nil {
-		eventsCacheTicker.Stop()
-	}
-	eventsCacheTicker = time.NewTicker(10 * time.Second)
-
 	return &EventsStore{
 		mu:         &sync.RWMutex{},
 		checksums:  make(map[string]uint, 2),
@@ -293,14 +287,26 @@ func (e *EventsStore) DeleteOldItems() {
 	}
 }
 
-// ComputeChecksums obtains the checksums of the process
+// ComputeChecksums obtains the checksums of the process.
 func (e *EventsStore) ComputeChecksums(proc *Process) bool {
-
-	if !e.checksumsEnabled || proc != nil && proc.IsAlive() && proc.ChecksumsCount() > 0 {
-		log.Debug("[cache] ComputeChecksums, already hashed: %s -> %v", proc.Path, proc.Checksums)
+	e.mu.RLock()
+	if !e.checksumsEnabled {
+		e.mu.RUnlock()
 		return false
 	}
-	proc.ComputeChecksums(e.checksums)
+	// Copy the hashes under the lock, then hash outside it: hashing is slow
+	// (it reads the binary) and must not block rules loading or connections.
+	hashes := make(map[string]uint, len(e.checksums))
+	for hash, count := range e.checksums {
+		hashes[hash] = count
+	}
+	e.mu.RUnlock()
+
+	if proc != nil && proc.IsAlive() && proc.ChecksumsCount() > 0 {
+		log.Debug("[cache] ComputeChecksums, already hashed: %s", proc.Path)
+		return false
+	}
+	proc.ComputeChecksums(hashes)
 
 	return true
 }
@@ -369,8 +375,11 @@ func (e *EventsStore) GetComputeChecksums() bool {
 }
 
 func monitorEventsCache() {
+	// This goroutine is the only reader of the ticker, so it owns it. Keeping
+	// it in a package variable instead let a second writer race this read.
+	ticker := time.NewTicker(10 * time.Second)
 	for {
-		<-eventsCacheTicker.C
+		<-ticker.C
 		EventsCache.DeleteOldItems()
 	}
 }

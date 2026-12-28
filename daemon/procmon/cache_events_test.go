@@ -2,6 +2,7 @@ package procmon
 
 import (
 	"os"
+	"sync"
 	"testing"
 	"time"
 )
@@ -166,6 +167,64 @@ func TestCacheEventsDeleteOldItems(t *testing.T) {
 			t.Error("cache Len() should be 0:", evtsCache)
 		}
 	})
+}
+
+// TestCacheEventsChecksumsRace exercises loading rules (which changes the
+// checksum hashes) concurrently with processing exec events (which read them
+// to hash the process). Run with -race. The processes use our own PID, whose
+// path NewProcess leaves empty, so the hashes are ranged but no binary is
+// hashed: the race is reading that shared list, not the hashing.
+func TestCacheEventsChecksumsRace(t *testing.T) {
+	evtsCache := NewEventsStore()
+	evtsCache.SetComputeChecksums(true)
+	evtsCache.AddChecksumHash(HashMD5)
+
+	var wg sync.WaitGroup
+	stop := make(chan struct{})
+
+	// Rules being loaded and unloaded.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				evtsCache.AddChecksumHash(HashSHA1)
+				evtsCache.DelChecksumHash(HashSHA1)
+			}
+		}
+	}()
+
+	// Exec events being processed. The empty path skips the actual hashing;
+	// the race is reading the shared list of hashes, not the hashing itself.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		defer close(stop)
+		for i := 0; i < 5000; i++ {
+			proc := NewProcess(ourPid, "")
+			evtsCache.ComputeChecksums(proc)
+		}
+	}()
+
+	wg.Wait()
+}
+
+// TestCacheEventsNewStoreRace builds stores concurrently. Before the fix they
+// raced each other, and the init() monitor goroutine, on the global ticker.
+// Run with -race.
+func TestCacheEventsNewStoreRace(t *testing.T) {
+	var wg sync.WaitGroup
+	for i := 0; i < 50; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_ = NewEventsStore()
+		}()
+	}
+	wg.Wait()
 }
 
 func BenchmarkAdd(b *testing.B) {
