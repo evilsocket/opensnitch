@@ -239,14 +239,6 @@ func (e *EventsStore) IsInStoreByPID(key int) (item ExecEventItem, found bool) {
 	item, found = e.eventByPID[key]
 	e.mu.RUnlock()
 
-	if !found {
-		return
-	}
-
-	e.mu.Lock()
-	item.LastSeen = time.Now().UnixNano()
-	e.mu.Unlock()
-
 	return
 }
 
