@@ -210,6 +210,46 @@ func TestProcessChecksumsRace(t *testing.T) {
 	wg.Wait()
 }
 
+// TestProcessChecksumsSerializeRace exercises the readers of the checksums map
+// outside the procmon package against the hashing that writes it. Serialize()
+// stands in for them: the daemon calls it to send a process to the GUI, and it
+// read the Checksums field directly. rule/operator.go and conman/connection.go
+// did too. Before GetChecksums() those reads took no lock and raced
+// ComputeChecksum()/ResetChecksums().
+func TestProcessChecksumsSerializeRace(t *testing.T) {
+	p := NewProcess(myPid, "")
+	p.Path = "/proc/self/exe"
+
+	var wg sync.WaitGroup
+	stop := make(chan struct{})
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				_ = p.Serialize()
+				_ = p.GetChecksums()
+			}
+		}
+	}()
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		defer close(stop)
+		for i := 0; i < 2000; i++ {
+			p.ResetChecksums()
+			p.ComputeChecksum(HashMD5)
+		}
+	}()
+
+	wg.Wait()
+}
+
 func BenchmarkProcReadEnv(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		proc.ReadEnv()

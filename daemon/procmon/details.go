@@ -504,6 +504,29 @@ func (p *Process) ChecksumsCount() int {
 	return len(p.Checksums)
 }
 
+// GetChecksums returns a copy of the process' checksums, taken under the lock.
+// Read the checksums through this (not the Checksums field directly) from
+// outside the procmon package: ComputeChecksum() writes the map under p.mu
+// while connections are served, so an unlocked read of the map races it.
+func (p *Process) GetChecksums() map[string]string {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	checksums := make(map[string]string, len(p.Checksums))
+	for algo, sum := range p.Checksums {
+		checksums[algo] = sum
+	}
+	return checksums
+}
+
+// GetChecksum returns one checksum of the process, taken under the lock. Use it
+// instead of GetChecksums() when only one algorithm is needed, to avoid copying
+// the whole map (see GetChecksums for why the lock is needed).
+func (p *Process) GetChecksum(algo string) string {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.Checksums[algo]
+}
+
 // ResetChecksums initializes checksums
 func (p *Process) ResetChecksums() {
 	p.mu.Lock()

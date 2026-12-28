@@ -474,7 +474,7 @@ func (o *Operator) Match(con *conman.Connection, hasChecksums bool) bool {
 	} else if o.Operand == OpIPLists {
 		return o.cbGeneric(con.DstIP)
 	} else if o.Operand == OpHashMD5Lists {
-		return o.cb(con.Process.Checksums[procmon.HashMD5])
+		return o.cb(con.Process.GetChecksum(procmon.HashMD5))
 	} else if o.Operand == OpUserID || o.Operand == OpUserName {
 		return o.cb(strconv.Itoa(con.Entry.UserId))
 	} else if o.Operand == OpDstNetwork {

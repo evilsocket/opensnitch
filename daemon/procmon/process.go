@@ -221,7 +221,7 @@ func (p *Process) Serialize() *protocol.Process {
 		Args:        p.Args,
 		Env:         p.Env,
 		Cwd:         p.CWD,
-		Checksums:   p.Checksums,
+		Checksums:   p.GetChecksums(),
 		IoReads:     uint64(ioStats.RChar),
 		IoWrites:    uint64(ioStats.WChar),
 		NetReads:    netStats.ReadBytes,
