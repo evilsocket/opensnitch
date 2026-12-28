@@ -293,14 +293,26 @@ func (e *EventsStore) DeleteOldItems() {
 	}
 }
 
-// ComputeChecksums obtains the checksums of the process
+// ComputeChecksums obtains the checksums of the process.
 func (e *EventsStore) ComputeChecksums(proc *Process) bool {
-
-	if !e.checksumsEnabled || proc != nil && proc.IsAlive() && proc.ChecksumsCount() > 0 {
-		log.Debug("[cache] ComputeChecksums, already hashed: %s -> %v", proc.Path, proc.Checksums)
+	e.mu.RLock()
+	if !e.checksumsEnabled {
+		e.mu.RUnlock()
 		return false
 	}
-	proc.ComputeChecksums(e.checksums)
+	// Copy the hashes under the lock, then hash outside it: hashing is slow
+	// (it reads the binary) and must not block rules loading or connections.
+	hashes := make(map[string]uint, len(e.checksums))
+	for hash, count := range e.checksums {
+		hashes[hash] = count
+	}
+	e.mu.RUnlock()
+
+	if proc != nil && proc.IsAlive() && proc.ChecksumsCount() > 0 {
+		log.Debug("[cache] ComputeChecksums, already hashed: %s", proc.Path)
+		return false
+	}
+	proc.ComputeChecksums(hashes)
 
 	return true
 }
