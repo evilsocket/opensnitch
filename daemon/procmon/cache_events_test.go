@@ -193,3 +193,26 @@ func BenchmarkIsNOTInStoreByPID(b *testing.B) {
 		EventsCache.IsInStoreByPID(2)
 	}
 }
+
+// TestSetComputeChecksumsClearsCache checks that turning checksums off clears
+// the checksums already stored in the cache. The store keeps the Process by
+// value, so resetting only the loop variable left the cached checksums in
+// place, a silent no-op despite the "deleting saved checksums" log.
+func TestSetComputeChecksumsClearsCache(t *testing.T) {
+	e := NewEventsStore()
+	proc := NewProcess(ourPid, "")
+	proc.Path = "/proc/self/exe"
+	proc.Checksums = map[string]string{"md5": "0123456789abcdef"}
+	e.UpdateItem(proc)
+
+	e.SetComputeChecksums(true)
+	e.SetComputeChecksums(false)
+
+	item, found := e.IsInStoreByPID(ourPid)
+	if !found {
+		t.Fatalf("process %d not in the cache", ourPid)
+	}
+	if n := item.Proc.ChecksumsCount(); n != 0 {
+		t.Errorf("checksums not cleared from the cache: got %d, want 0", n)
+	}
+}

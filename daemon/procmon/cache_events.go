@@ -335,9 +335,11 @@ func (e *EventsStore) SetComputeChecksums(compute bool) {
 	e.checksumsEnabled = compute
 	if !compute {
 		log.Debug("SetComputeChecksums() disabled, deleting saved checksums")
-		for _, item := range e.eventByPID {
-			// XXX: reset saved checksums? or keep them in cache?
+		for pid, item := range e.eventByPID {
 			item.Proc.ResetChecksums()
+			// eventByPID holds the Process by value, so reset it on the stored
+			// copy, not on the loop variable, which is thrown away.
+			e.eventByPID[pid] = item
 		}
 		return
 	}
