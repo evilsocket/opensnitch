@@ -1,7 +1,6 @@
 #define KBUILD_MODNAME "opensnitch-procs"
 
 #include "common.h"
-#include <net/sock.h>
 
 struct {
     // Since kernel 5.8
@@ -10,7 +9,7 @@ struct {
     // max_entries must be:
     // - no 0
     // - multiple of 4096
-    __uint(max_entries, 1 << 24);
+    __uint(max_entries, RINGBUF_SIZE);
 } events SEC(".maps");
 
 struct {
@@ -22,17 +21,13 @@ struct {
 
 static __always_inline void new_event(struct data_t* data)
 {
-    struct task_struct *task;
-    struct task_struct *parent;
-    __builtin_memset(&task, 0, sizeof(task));
-    __builtin_memset(&parent, 0, sizeof(parent));
-    task = (struct task_struct *)bpf_get_current_task();
-    bpf_probe_read(&parent, sizeof(parent), &task->real_parent);
+    struct task_struct *task = (struct task_struct *)bpf_get_current_task();
+    struct task_struct *parent = BPF_CORE_READ(task, real_parent);
     data->pid = bpf_get_current_pid_tgid() >> 32;
 
 #if !defined(__arm__) && !defined(__i386__)
     // on i686 -> invalid read from stack
-    bpf_probe_read(&data->ppid, sizeof(u32), &parent->tgid);
+    data->ppid = BPF_CORE_READ(parent, tgid);
 #endif
     data->uid = bpf_get_current_uid_gid() & 0xffffffff;
     bpf_get_current_comm(&data->comm, sizeof(data->comm));

@@ -20,16 +20,16 @@
 
 #define KBUILD_MODNAME "opensnitch-dns"
 
-#include <linux/in.h>
-#include <linux/in6.h>
-#include <linux/ptrace.h>
-#include <linux/sched.h>
-#include <net/sock.h>
-#include <uapi/linux/bpf.h>
-#include <uapi/linux/tcp.h>
 #include "common_defs.h"
-#include "bpf_headers/bpf_helpers.h"
-#include "bpf_headers/bpf_tracing.h"
+
+/* Not in vmlinux.h: a BTF dump has the kernel's types but no preprocessor
+ * macros. AF_INET/AF_INET6 are the fixed Linux ABI values. As bcc/libbpf-tools. */
+#ifndef AF_INET
+#define AF_INET 2
+#endif
+#ifndef AF_INET6
+#define AF_INET6 10
+#endif
 
 //-----------------------------------
 
@@ -84,7 +84,7 @@ struct {
     // max_entries must be:
     // - no 0
     // - multiple of 4096
-    __uint(max_entries, 1 << 24);
+    __uint(max_entries, RINGBUF_SIZE);
 } events SEC(".maps");
 
 /**
@@ -107,7 +107,15 @@ int uretprobe__gethostbyname(struct pt_regs *ctx) {
     char **ips = {0};
     bpf_probe_read(&ips, sizeof(ips), &host->h_addr_list);
 
-#pragma clang loop unroll(full)
+    // These don't change across the loop; read them once. The loops are left
+    // as real (bounded) loops rather than fully unrolled: the bodies index
+    // ordinary pointers, so the verifier bounds them, and the program stays
+    // small instead of being expanded MAX_IPS * MAX_ALIASES times.
+    char **aliases = {0};
+    bpf_probe_read(&aliases, sizeof(aliases), &host->h_aliases);
+    bpf_probe_read_user(&data.addr_type, sizeof(data.addr_type),
+                        &host->h_addrtype);
+
     for (int i = 0; i < MAX_IPS; i++) {
         char *ip={0};
         bpf_probe_read(&ip, sizeof(ip), &ips[i]);
@@ -115,8 +123,6 @@ int uretprobe__gethostbyname(struct pt_regs *ctx) {
         if (ip == NULL) {
             return 0;
         }
-        bpf_probe_read_user(&data.addr_type, sizeof(data.addr_type),
-                            &host->h_addrtype);
 
         if (data.addr_type == AF_INET) {
             // Only copy the 4 relevant bytes
@@ -127,11 +133,6 @@ int uretprobe__gethostbyname(struct pt_regs *ctx) {
 
         bpf_ringbuf_output(&events, &data, sizeof(data), 0);
 
-        // char **alias = host->h_aliases;
-        char **aliases = {0};
-        bpf_probe_read(&aliases, sizeof(aliases), &host->h_aliases);
-
-#pragma clang loop unroll(full)
         for (int j = 0; j < MAX_ALIASES; j++) {
             char *alias = {0};
             bpf_probe_read(&alias, sizeof(alias), &aliases[j]);
@@ -187,7 +188,8 @@ int uretprobe__getaddrinfo(struct pt_regs *ctx) {
     struct addrinfo **res_p={0};
     bpf_probe_read(&res_p, sizeof(res_p), &addrinfo_args->addrinfo_ptr);
 
-#pragma clang loop unroll(full)
+    // Bounded loop, not unrolled: walks the addrinfo list up to MAX_IPS times
+    // through ordinary pointers, keeping the program small.
     for (int i = 0; i < MAX_IPS; i++) {
         struct addrinfo *res={0};
         bpf_probe_read(&res, sizeof(res), res_p);

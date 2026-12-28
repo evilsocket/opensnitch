@@ -68,6 +68,7 @@ var (
 	aliasFile         = "/etc/opensnitchd/network_aliases.json"
 	fwConfigFile      = ""
 	ebpfModPath       = "" // /usr/lib/opensnitchd/ebpf
+	btfPath           = ""
 	noLiveReload      = false
 	queueNum          = 0
 	repeatQueueNum    int //will be set later to queueNum + 1
@@ -114,6 +115,7 @@ func init() {
 	flag.StringVar(&configFile, "config-file", configFile, "Path to the daemon configuration file.")
 	flag.StringVar(&fwConfigFile, "fw-config-file", fwConfigFile, "Path to the system fw configuration file.")
 	//flag.StringVar(&ebpfModPath, "ebpf-modules-path", ebpfModPath, "Path to the directory with the eBPF modules.")
+	flag.StringVar(&btfPath, "btf-path", btfPath, "Path to a kernel BTF file, for the ebpf monitor method on kernels built without BTF (CONFIG_DEBUG_INFO_BTF=n).")
 	flag.StringVar(&logFile, "log-file", logFile, "Write logs to this file instead of the standard output.")
 	flag.BoolVar(&logUTC, "log-utc", logUTC, "Write logs output with UTC timezone (enabled by default).")
 	flag.BoolVar(&logMicro, "log-micro", logMicro, "Write logs output with microsecond timestamp (disabled by default).")
@@ -561,6 +563,7 @@ func main() {
 	ctx, cancel = context.WithCancel(context.Background())
 	defer cancel()
 	flag.Parse()
+	core.BTFPath = btfPath
 
 	if showVersion {
 		fmt.Println(core.Version)

@@ -1,10 +1,22 @@
 #define KBUILD_MODNAME "dummy"
 
 #include "common_defs.h"
-#include <uapi/linux/tcp.h>
-#include <net/sock.h>
-#include <net/udp_tunnel.h>
-#include <net/inet_sock.h>
+
+/* vmlinux.h is a BTF dump: kernel types but no preprocessor macros, so
+ * AF_INET/AF_INET6 (UAPI #defines) and CMSG_DATA (a macro) are absent, while
+ * IPPROTO_* are present (an enum). The real UAPI headers can't be reincluded
+ * here, they redefine vmlinux.h's structs. AF_INET/AF_INET6 are the fixed Linux
+ * ABI values on every arch and kernel (eBPF is Linux only); CMSG_DATA is
+ * computed from struct cmsghdr, so it stays arch-correct. As bcc/libbpf-tools. */
+#ifndef AF_INET
+#define AF_INET 2
+#endif
+#ifndef AF_INET6
+#define AF_INET6 10
+#endif
+#ifndef CMSG_DATA
+#define CMSG_DATA(cmsg) ((void *)(cmsg) + sizeof(struct cmsghdr))
+#endif
 
 struct tcp_key_t {
     u16 sport;
@@ -317,7 +329,7 @@ int kprobe__udpv6_sendmsg(struct pt_regs *ctx)
         u64 cmsg=0;
         bpf_probe_read(&cmsg, sizeof(cmsg), &msg->msg_control);
         struct in6_pktinfo *inpkt = (struct in6_pktinfo *)CMSG_DATA(cmsg);
-        bpf_probe_read(&udpv6_key.saddr, sizeof(udpv6_key.saddr), &inpkt->ipi6_addr.s6_addr32);
+        bpf_probe_read(&udpv6_key.saddr, sizeof(udpv6_key.saddr), &inpkt->ipi6_addr.in6_u.u6_addr32);
     }
 
 #if defined(__i386__)
@@ -451,7 +463,7 @@ int kretprobe__inet_dgram_connect(int retval)
     u8 fam = 0;
     bpf_probe_read(&proto, sizeof(proto), &sk->sk_protocol);
     bpf_probe_read(&type, sizeof(type), &sk->sk_type);
-    bpf_probe_read(&fam, sizeof(type), &sk->sk_family);
+    bpf_probe_read(&fam, sizeof(type), &sk->__sk_common.skc_family);
 
     struct udp_value_t udp_value={0};
     __builtin_memset(&udp_value, 0, sizeof(udp_value));
