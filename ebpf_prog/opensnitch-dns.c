@@ -84,7 +84,7 @@ struct {
     // max_entries must be:
     // - no 0
     // - multiple of 4096
-    __uint(max_entries, 1 << 24);
+    __uint(max_entries, RINGBUF_SIZE);
 } events SEC(".maps");
 
 /**

@@ -9,6 +9,13 @@
 #define BUF_SIZE_MAP_NS 256
 #define MAPSIZE 12000
 
+// Size of the BPF ring buffers that carry events to userspace. Must be a power
+// of two and a multiple of the page size. 4 MiB holds thousands of pending
+// events; raise RINGBUF_SIZE at build time if events are dropped under load.
+#ifndef RINGBUF_SIZE
+#define RINGBUF_SIZE (1 << 22)
+#endif
+
 #ifndef htonll
   #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
     #define htonll(x) __builtin_bswap64(x)
