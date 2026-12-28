@@ -224,7 +224,8 @@ class UIService(ui_pb2_grpc.UIServicer, QtWidgets.QGraphicsObject):
             self._app.setDesktopFileName(self.DESKTOP_FILENAME)
 
     def _setup_tray(self):
-        self._tray = QtWidgets.QSystemTrayIcon(self.off_icon)
+        self._tray = QtWidgets.QSystemTrayIcon()
+        self._set_tray_status(self.off_icon, self._stats_dialog.FIREWALL_STOPPED)
         self._tray.show()
 
         self._menu = QtWidgets.QMenu()
@@ -338,7 +339,7 @@ class UIService(ui_pb2_grpc.UIServicer, QtWidgets.QGraphicsObject):
 
     def _on_close(self):
         self._exit = True
-        self._tray.setIcon(self.off_icon)
+        self._set_tray_status(self.off_icon, self._stats_dialog.FIREWALL_STOPPED)
         self._prompt_dialog.close()
         self._app.processEvents()
         self._nodes.stop_notifications()
@@ -356,7 +357,7 @@ class UIService(ui_pb2_grpc.UIServicer, QtWidgets.QGraphicsObject):
 
     def _show_stats_dialog(self):
         if self._connected and self._fw_enabled:
-            self._tray.setIcon(self.white_icon)
+            self._set_tray_status(self.white_icon, self._stats_dialog.FIREWALL_RUNNING)
         self._stats_dialog.show()
 
     @QtCore.pyqtSlot(bool)
@@ -447,11 +448,11 @@ class UIService(ui_pb2_grpc.UIServicer, QtWidgets.QGraphicsObject):
     def _on_stats_dialog_shown(self):
         if self._connected:
             if self._fw_enabled:
-                self._tray.setIcon(self.white_icon)
+                self._set_tray_status(self.white_icon, self._stats_dialog.FIREWALL_RUNNING)
             else:
-                self._tray.setIcon(self.pause_icon)
+                self._set_tray_status(self.pause_icon, self._stats_dialog.FIREWALL_DISABLED)
         else:
-            self._tray.setIcon(self.off_icon)
+            self._set_tray_status(self.off_icon, self._stats_dialog.FIREWALL_STOPPED)
 
     @QtCore.pyqtSlot(str, ui_pb2.NotificationReply)
     def _on_notification_reply(self, addr, reply):
@@ -546,6 +547,11 @@ class UIService(ui_pb2_grpc.UIServicer, QtWidgets.QGraphicsObject):
         self._cleaner = CleanerTask(interval, _cleaner_task)
         self._cleaner.start()
 
+    def _set_tray_status(self, icon, status):
+        """Set the icon of the tray, and a tooltip that names the status it stands for."""
+        self._tray.setIcon(icon)
+        self._tray.setToolTip("OpenSnitch: {0}".format(status))
+
     def _update_fw_status(self, enabled):
         """_update_fw_status updates the status of the menu entry
         to disable or enable the firewall of the daemon.
@@ -556,10 +562,10 @@ class UIService(ui_pb2_grpc.UIServicer, QtWidgets.QGraphicsObject):
 
         self._stats_dialog.update_interception_status(enabled)
         if enabled:
-            self._tray.setIcon(self.white_icon)
+            self._set_tray_status(self.white_icon, self._stats_dialog.FIREWALL_RUNNING)
             self._menu_enable_fw.setText(self.MENU_ENTRY_FW_DISABLE)
         else:
-            self._tray.setIcon(self.pause_icon)
+            self._set_tray_status(self.pause_icon, self._stats_dialog.FIREWALL_DISABLED)
             self._menu_enable_fw.setText(self.MENU_ENTRY_FW_ENABLE)
 
     def _set_daemon_connected(self, connected):
@@ -587,10 +593,10 @@ class UIService(ui_pb2_grpc.UIServicer, QtWidgets.QGraphicsObject):
         self._stats_dialog.update_status()
 
         if self._connected:
-            self._tray.setIcon(self.white_icon)
+            self._set_tray_status(self.white_icon, self._stats_dialog.FIREWALL_RUNNING)
         else:
             self._fw_enabled = False
-            self._tray.setIcon(self.off_icon)
+            self._set_tray_status(self.off_icon, self._stats_dialog.FIREWALL_STOPPED)
 
     def _enable_interception(self, enable):
         if self._connected == False:
