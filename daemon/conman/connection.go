@@ -74,6 +74,11 @@ func newConnectionImpl(nfp *netfilter.Packet, c *Connection, protoType string) (
 		log.Trace("discarding connection (proto %s): %+v", protoType, c)
 		return nil, nil
 	}
+	defer func() {
+		if cr != nil {
+			cr.useHostOfProcess()
+		}
+	}()
 	log.Debug("new connection %s => %d:%v -> %v (%s):%d uid: %d, mark: %x", c.Protocol, c.SrcPort, c.SrcIP, c.DstIP, c.DstHost, c.DstPort, nfp.UID, nfp.Mark)
 
 	c.Entry = &netstat.Entry{
@@ -287,6 +292,23 @@ func (c *Connection) swapFields() {
 	c.DstIP = oEntry.SrcIP
 	c.DstPort = oEntry.SrcPort
 	c.SrcPort = oEntry.DstPort
+}
+
+// useHostOfProcess replaces the host with the one that the process looked up, if known.
+func (c *Connection) useHostOfProcess() {
+	if c.Process == nil {
+		return
+	}
+	// the host of DNS queries is the domain of the question
+	if c.DstPort == 53 {
+		if c.Protocol == "udp" || c.Protocol == "udp6" {
+			dns.TrackQuery(c.SrcPort, c.Process.ID)
+		}
+		return
+	}
+	if host, found := dns.HostOfProcess(c.Process.ID, c.DstIP); found {
+		c.DstHost = host
+	}
 }
 
 func (c *Connection) getDomains(nfp *netfilter.Packet, con *Connection) {

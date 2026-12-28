@@ -55,14 +55,24 @@ func cnameRecord(name, target string) layers.DNSResourceRecord {
 // trackPacket passes the records to TrackAnswers(), as an UDP packet from a DNS server.
 func trackPacket(t *testing.T, server net.IP, records ...layers.DNSResourceRecord) {
 	t.Helper()
+	trackPacketTo(t, 40000, "", server, records...)
+}
+
+// trackPacketTo does the same for a response to the given port, with the question.
+func trackPacketTo(t *testing.T, port layers.UDPPort, question string, server net.IP, records ...layers.DNSResourceRecord) {
+	t.Helper()
+	response := &layers.DNS{QR: true, Answers: records}
+	if question != "" {
+		response.Questions = []layers.DNSQuestion{{Name: []byte(question), Type: layers.DNSTypeA, Class: layers.DNSClassIN}}
+	}
 	ipLayer := &layers.IPv4{Version: 4, TTL: 64, Protocol: layers.IPProtocolUDP, SrcIP: server, DstIP: net.IPv4(192, 168, 1, 2)}
-	udp := &layers.UDP{SrcPort: 53, DstPort: 40000}
+	udp := &layers.UDP{SrcPort: 53, DstPort: port}
 	if err := udp.SetNetworkLayerForChecksum(ipLayer); err != nil {
 		t.Fatal(err)
 	}
 	buf := gopacket.NewSerializeBuffer()
 	opts := gopacket.SerializeOptions{FixLengths: true, ComputeChecksums: true}
-	if err := gopacket.SerializeLayers(buf, opts, ipLayer, udp, &layers.DNS{QR: true, Answers: records}); err != nil {
+	if err := gopacket.SerializeLayers(buf, opts, ipLayer, udp, response); err != nil {
 		t.Fatal(err)
 	}
 	if !TrackAnswers(gopacket.NewPacket(buf.Bytes(), layers.LayerTypeIPv4, gopacket.Default)) {

@@ -2,6 +2,7 @@ package dns
 
 import (
 	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -69,6 +70,9 @@ func TrackAnswers(packet gopacket.Packet) bool {
 		}
 	}
 	trackResponse(answers, isDirect(packet))
+	if len(dnsAns.Questions) > 0 {
+		trackProcessResponse(uint16(udp.DstPort), string(dnsAns.Questions[0].Name), answers)
+	}
 
 	return true
 }
@@ -144,6 +148,7 @@ func Track(resolved string, hostname string) {
 }
 
 func track(resolved string, hostname string) {
+	hostname = strings.TrimSuffix(hostname, ".")
 	if len(resolved) > 3 && resolved[0:4] == "127." {
 		return
 	}
@@ -157,6 +162,10 @@ func track(resolved string, hostname string) {
 			break
 		}
 		hostname = alias
+	}
+	// don't replace nas.lan by nas
+	if isFullName(responses[resolved], hostname) {
+		return
 	}
 	responses[resolved] = hostname
 

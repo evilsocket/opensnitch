@@ -183,6 +183,24 @@ func ListenerEbpf(ebpfModPath string) error {
 		return errors.New("Failed to attach uprobes")
 	}
 
+	// these are missing in the modules of previous versions
+	if entry, ret := m.Programs["uprobe__gethostbyname_r"], m.Programs["uretprobe__gethostbyname_r"]; entry != nil && ret != nil {
+		if up, err := ex.Uprobe("gethostbyname_r", entry, nil); err != nil {
+			log.Error("[eBPF DNS] uprobe__gethostbyname_r: %s", err)
+		} else {
+			probesList = append(probesList, up)
+		}
+		if urp, err := ex.Uretprobe("gethostbyname_r", ret, nil); err != nil {
+			log.Error("[eBPF DNS] uretprobe__gethostbyname_r: %s", err)
+		} else {
+			probesList = append(probesList, urp)
+		}
+	}
+	if lookups := m.Maps["lookups"]; lookups != nil {
+		SetLookups(lookups)
+		defer SetLookups(nil)
+	}
+
 	// --------------
 
 	exitChannel := make(chan struct{})

@@ -77,6 +77,63 @@ struct {
     __uint(max_entries, 256); // max entries at any time
 } addrinfo_args_hash SEC(".maps");
 
+// Names looked up by each process. The hooks add them before the lookup function
+// returns to the program, so they're here before it connects to the IP.
+struct lookupKey {
+    u32 pid;
+    u32 ip[4]; // IPv4 (also mapped to IPv6): only the first 4 bytes, the rest is 0
+} __attribute__((packed));
+
+struct {
+    __uint(type, BPF_MAP_TYPE_LRU_HASH);
+    __type(key, struct lookupKey);
+    __type(value, char[252]); // nameLookupEvent.host
+    __uint(max_entries, 4096);
+} lookups SEC(".maps");
+
+// Arguments of gethostbyname_r. The result only has the target, if it's a CNAME.
+struct hostbyname_args_cache {
+    struct hostent **result;
+    char node[252];
+};
+struct {
+    __uint(type, BPF_MAP_TYPE_LRU_HASH);
+    __type(key, u32);
+    __type(value, struct hostbyname_args_cache);
+    __uint(max_entries, 256);
+} hostbyname_args SEC(".maps");
+
+// is_ip returns 1 if the host is an IP: only digits and dots, or with a colon.
+static __always_inline int is_ip(char *host) {
+    int other = 0;
+#pragma clang loop unroll(full)
+    for (int i = 0; i < 16; i++) {
+        if (host[i] == ':')
+            return 1;
+        if (host[i] == '\0')
+            return !other;
+        if (host[i] != '.' && (host[i] < '0' || host[i] > '9'))
+            other = 1;
+    }
+    return 0;
+}
+
+static __always_inline void add_lookup(struct nameLookupEvent *data, char *host) {
+    struct lookupKey key = {0};
+    key.pid = bpf_get_current_pid_tgid() >> 32;
+    if (data->addr_type == AF_INET) {
+        __builtin_memcpy(&key.ip, &data->ip, 4);
+    } else {
+        __builtin_memcpy(&key.ip, &data->ip, 16);
+        // ::ffff:1.2.3.4
+        if (key.ip[0] == 0 && key.ip[1] == 0 && key.ip[2] == __constant_htonl(0xffff)) {
+            key.ip[0] = key.ip[3];
+            key.ip[2] = key.ip[3] = 0;
+        }
+    }
+    bpf_map_update_elem(&lookups, &key, host, BPF_ANY);
+}
+
 // BPF output events
 struct {
     __uint(type, BPF_MAP_TYPE_RINGBUF);
@@ -86,6 +143,64 @@ struct {
     // - multiple of 4096
     __uint(max_entries, 1 << 24);
 } events SEC(".maps");
+
+// The 5th argument is on the stack on 32-bit ARM and x86.
+#if !defined(__arm__) && !defined(__i386__)
+// Capture the domain passed to gethostbyname_r and gethostbyname: in glibc,
+// gethostbyname calls gethostbyname_r.
+SEC("uprobe/gethostbyname_r")
+int uprobe__gethostbyname_r(struct pt_regs *ctx) {
+    struct hostbyname_args_cache args = {0};
+    u32 tid = (u32)bpf_get_current_pid_tgid();
+
+    if (!PT_REGS_PARM1(ctx) || !PT_REGS_PARM5(ctx))
+        return 0;
+    args.result = (struct hostent **)PT_REGS_PARM5(ctx);
+    bpf_probe_read_user_str(&args.node, sizeof(args.node), (char *)PT_REGS_PARM1(ctx));
+    bpf_map_update_elem(&hostbyname_args, &tid, &args, BPF_ANY);
+
+    return 0;
+}
+
+SEC("uretprobe/gethostbyname_r")
+int uretprobe__gethostbyname_r(struct pt_regs *ctx) {
+    struct nameLookupEvent data = {0};
+    u32 tid = (u32)bpf_get_current_pid_tgid();
+
+    struct hostbyname_args_cache *args = bpf_map_lookup_elem(&hostbyname_args, &tid);
+    if (args == NULL) {
+        return 0;
+    }
+    if ((int)PT_REGS_RC(ctx) != 0 || is_ip(args->node)) {
+        goto out;
+    }
+
+    struct hostent *host = {0};
+    bpf_probe_read_user(&host, sizeof(host), args->result);
+    if (host == NULL) {
+        goto out;
+    }
+    char **ips = {0};
+    bpf_probe_read_user(&ips, sizeof(ips), &host->h_addr_list);
+    bpf_probe_read_user(&data.addr_type, sizeof(data.addr_type), &host->h_addrtype);
+
+#pragma clang loop unroll(full)
+    for (int i = 0; i < MAX_IPS; i++) {
+        char *ip={0};
+        bpf_probe_read_user(&ip, sizeof(ip), &ips[i]);
+        if (ip == NULL) {
+            goto out;
+        }
+        bpf_probe_read_user(&data.ip, data.addr_type == AF_INET ? 4 : 16, ip);
+        add_lookup(&data, args->node);
+    }
+
+out:
+    bpf_map_delete_elem(&hostbyname_args, &tid);
+
+    return 0;
+}
+#endif
 
 /**
  * Hooks gethostbyname calls and emits multiple nameLookupEvent events.
@@ -183,6 +298,11 @@ int uretprobe__getaddrinfo(struct pt_regs *ctx) {
     if (addrinfo_args == 0) {
         return 0; // missed start
     }
+    if ((int)PT_REGS_RC(ctx) != 0) {
+        goto out; // failed, there's no result
+    }
+    // keep the name of a previous lookup if the program passes its IP
+    int is_name = !is_ip(addrinfo_args->node);
 
     struct addrinfo **res_p={0};
     bpf_probe_read(&res_p, sizeof(res_p), &addrinfo_args->addrinfo_ptr);
@@ -214,6 +334,9 @@ int uretprobe__getaddrinfo(struct pt_regs *ctx) {
         bpf_probe_read_kernel_str(&data.host, sizeof(data.host),
                                   &addrinfo_args->node);
 
+        if (is_name) {
+            add_lookup(&data, data.host);
+        }
         bpf_ringbuf_output(&events, &data, sizeof(data), 0);
 
         struct addrinfo * next={0};
