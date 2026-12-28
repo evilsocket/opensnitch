@@ -212,6 +212,21 @@ func TestCacheEventsChecksumsRace(t *testing.T) {
 	wg.Wait()
 }
 
+// TestCacheEventsNewStoreRace builds stores concurrently. Before the fix they
+// raced each other, and the init() monitor goroutine, on the global ticker.
+// Run with -race.
+func TestCacheEventsNewStoreRace(t *testing.T) {
+	var wg sync.WaitGroup
+	for i := 0; i < 50; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_ = NewEventsStore()
+		}()
+	}
+	wg.Wait()
+}
+
 func BenchmarkAdd(b *testing.B) {
 	proc := NewProcessEmpty(1, "comm")
 	proc.Path = "/proc/self/exe"

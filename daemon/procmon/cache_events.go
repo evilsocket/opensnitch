@@ -9,8 +9,7 @@ import (
 
 var (
 	// EventsCache is the cache of processes
-	EventsCache       *EventsStore
-	eventsCacheTicker *time.Ticker
+	EventsCache *EventsStore
 
 	// When we receive an Exit event, we'll delete it from cache if the PID is not alive.
 	// This TTL defines how much time we retain a PID on cache, before we receive
@@ -66,11 +65,6 @@ type EventsStore struct {
 
 // NewEventsStore creates a new store of events.
 func NewEventsStore() *EventsStore {
-	if eventsCacheTicker != nil {
-		eventsCacheTicker.Stop()
-	}
-	eventsCacheTicker = time.NewTicker(10 * time.Second)
-
 	return &EventsStore{
 		mu:         &sync.RWMutex{},
 		checksums:  make(map[string]uint, 2),
@@ -381,8 +375,11 @@ func (e *EventsStore) GetComputeChecksums() bool {
 }
 
 func monitorEventsCache() {
+	// This goroutine is the only reader of the ticker, so it owns it. Keeping
+	// it in a package variable instead let a second writer race this read.
+	ticker := time.NewTicker(10 * time.Second)
 	for {
-		<-eventsCacheTicker.C
+		<-ticker.C
 		EventsCache.DeleteOldItems()
 	}
 }
