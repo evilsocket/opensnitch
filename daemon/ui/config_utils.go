@@ -175,16 +175,23 @@ func (c *Client) reloadConfiguration(reload bool, newConfig *config.Config) (err
 		c.Connect()
 	}
 
-	if newConfig.DefaultAction != "" {
-		clientDisconnectedRule.Action = rule.Action(newConfig.DefaultAction)
-		clientErrorRule.Action = rule.Action(newConfig.DefaultAction)
-		// TODO: reconfigure connected rule if changed, but not save it to disk.
-		//clientConnectedRule.Action = rule.Action(newConfig.DefaultAction)
-	}
-
-	if newConfig.DefaultDuration != "" {
-		clientDisconnectedRule.Duration = rule.Duration(newConfig.DefaultDuration)
-		clientErrorRule.Duration = rule.Duration(newConfig.DefaultDuration)
+	// DefaultAction()/DefaultDuration() read these rules under c.RLock() on the
+	// connection path, so take the write lock to update them. The rules are
+	// package globals and the daemon runs a single Client, as Subscribe() also
+	// relies on when it sets clientConnectedRule under c.Lock().
+	if newConfig.DefaultAction != "" || newConfig.DefaultDuration != "" {
+		c.Lock()
+		if newConfig.DefaultAction != "" {
+			clientDisconnectedRule.Action = rule.Action(newConfig.DefaultAction)
+			clientErrorRule.Action = rule.Action(newConfig.DefaultAction)
+			// TODO: reconfigure connected rule if changed, but not save it to disk.
+			//clientConnectedRule.Action = rule.Action(newConfig.DefaultAction)
+		}
+		if newConfig.DefaultDuration != "" {
+			clientDisconnectedRule.Duration = rule.Duration(newConfig.DefaultDuration)
+			clientErrorRule.Duration = rule.Duration(newConfig.DefaultDuration)
+		}
+		c.Unlock()
 	}
 
 	if newConfig.Internal.GCPercent > 0 && newConfig.Internal.GCPercent != c.config.Internal.GCPercent {

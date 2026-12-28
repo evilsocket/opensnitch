@@ -162,6 +162,44 @@ func TestClientReloadingConfig(t *testing.T) {
 	})
 }
 
+// TestReloadConfigurationRulesRace reproduces the data race noted in #1700:
+// reloadConfiguration() updated clientDisconnectedRule/clientErrorRule without a
+// lock, while DefaultAction()/DefaultDuration() read them under c.RLock() on the
+// connection path. The config below matches c.config in everything but the
+// default action and duration, so reloadConfiguration() takes none of its
+// connect/firewall/procmon branches and only the racy rule writes run.
+func TestReloadConfigurationRulesRace(t *testing.T) {
+	rules, err := rule.NewLoader(false)
+	if err != nil {
+		t.Fatalf("rule loader: %s", err)
+	}
+	c := &Client{
+		config: config.Config{
+			Server:            config.ServerConfig{Address: "unix:///tmp/osui-racetest.sock"},
+			Firewall:          iptables.Name,
+			ProcMonitorMethod: procmon.MethodProc,
+			Rules:             config.RulesOptions{Path: "/tmp"},
+		},
+		rules: rules,
+	}
+	newCfg := c.config
+	newCfg.DefaultAction = string(rule.Deny)
+	newCfg.DefaultDuration = string(rule.Once)
+
+	done := make(chan struct{})
+	go func() {
+		for i := 0; i < 500; i++ {
+			_ = c.DefaultAction()
+			_ = c.DefaultDuration()
+		}
+		close(done)
+	}()
+	for i := 0; i < 500; i++ {
+		c.reloadConfiguration(false, &newCfg)
+	}
+	<-done
+}
+
 // test a configuration with a Process Monitor which fails to load.
 // The configuration must be loaded, but the proc monitor should be "proc".
 func TestClientInvalidProcMon(t *testing.T) {
