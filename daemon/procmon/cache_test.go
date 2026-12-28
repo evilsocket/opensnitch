@@ -7,6 +7,11 @@ import (
 )
 
 func TestCacheProcs(t *testing.T) {
+	// Start from empty caches: these are package globals, so other tests in
+	// the package, and repeated runs (go test -count>1), leave entries behind.
+	pidsCache = CacheProcs{}
+	inodesCache = NewCacheOfInodes()
+
 	fdList := []string{"0", "1", "2"}
 	pidsCache.add(fmt.Sprint("/proc/", myPid, "/fd/"), fdList, myPid)
 	t.Log("Pids in cache: ", pidsCache.countItems())
