@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/evilsocket/opensnitch/daemon/core"
@@ -170,6 +171,43 @@ func TestProcCleanArgs(t *testing.T) {
 			t.Error("/proc/self/exe arg not cleaned (CleanArgs()):", proc.Args)
 		}
 	})
+}
+
+// TestProcessChecksumsRace computes a process' checksums while another
+// goroutine reads and resets them (as the cache does when checksums are
+// toggled). ComputeChecksum must guard p.Checksums like the other accessors.
+// Run with -race.
+func TestProcessChecksumsRace(t *testing.T) {
+	p := NewProcess(myPid, "")
+	p.Path = "/proc/self/exe"
+
+	var wg sync.WaitGroup
+	stop := make(chan struct{})
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				p.ResetChecksums()
+				_ = p.ChecksumsCount()
+			}
+		}
+	}()
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		defer close(stop)
+		for i := 0; i < 2000; i++ {
+			p.ComputeChecksum(HashMD5)
+		}
+	}()
+
+	wg.Wait()
 }
 
 func BenchmarkProcReadEnv(b *testing.B) {
