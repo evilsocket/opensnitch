@@ -29,7 +29,6 @@ import (
 	"fmt"
 	"io/ioutil"
 	golog "log"
-	"net"
 	"os"
 	"os/signal"
 	"runtime"
@@ -330,7 +329,6 @@ func initSystemdResolvedMonitor() {
 		return
 	}
 	go func() {
-		var ip net.IP
 		for {
 			select {
 			case exit := <-resolvMonitor.Exit():
@@ -344,25 +342,7 @@ func initSystemdResolvedMonitor() {
 					log.Debug("[DNS] systemd-resolved monitor response error: %v", response)
 					continue
 				}
-				/*for i, q := range response.Question {
-					log.Trace("[DNS] %d systemd response, question: %s", i, q.Name)
-				}*/
-				for i, a := range response.Answer {
-					if a.RR.Key.Type != systemd.DNSTypeA &&
-						a.RR.Key.Type != systemd.DNSTypeAAAA &&
-						a.RR.Key.Type != systemd.DNSTypeCNAME {
-						log.Trace("systemd-resolved, excluding answer: %#v", a)
-						continue
-					}
-					if a.RR.Key.Type == systemd.DNSTypeCNAME {
-						log.Debug("systemd-resolved CNAME >> %s -> %s", a.RR.Name, a.RR.Key.Name)
-						dns.Track(a.RR.Name, a.RR.Key.Name /*domain*/)
-					} else {
-						ip = net.IP(a.RR.Address)
-						log.Debug("%d systemd-resolved monitor response: %s -> %s", i, a.RR.Key.Name, ip)
-						dns.Track(ip.String(), a.RR.Key.Name /*domain*/)
-					}
-				}
+				dns.TrackResolved(response)
 			}
 		}
 	}()

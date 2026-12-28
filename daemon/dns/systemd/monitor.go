@@ -94,10 +94,12 @@ type AnswerMonitorResponse struct {
 type MonitorResponse struct {
 	State    string                    `json:"state"`
 	Question []QuestionMonitorResponse `json:"question"`
-	// CollectedQuestions
+	// CollectedQuestions holds the previous questions, if systemd-resolved looked
+	// up the target of a CNAME separately (also from its cache).
 	// "collectedQuestions":[{"class":1,"type":1,"name":"translate.google.com"}]
-	Answer    []AnswerMonitorResponse `json:"answer"`
-	Continues bool                    `json:"continues"`
+	CollectedQuestions []QuestionMonitorResponse `json:"collectedQuestions"`
+	Answer             []AnswerMonitorResponse   `json:"answer"`
+	Continues          bool                      `json:"continues"`
 }
 
 // ResolvedMonitor represents a systemd-resolved monitor
