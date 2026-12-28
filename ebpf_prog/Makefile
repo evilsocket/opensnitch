@@ -1,106 +1,85 @@
-# OpenSnitch - 2026
+# OpenSnitch eBPF programs - BPF CO-RE build.
 #
-# On Debian based distros we need the following 2 directories.
-# Otherwise, just use the kernel headers from the kernel sources.
+# The programs are compiled once against the BTF type information of a kernel
+# (vmlinux.h, generated from the build host's own BTF by default) and relocated
+# by libbpf to whatever kernel loads them (BPF CO-RE), so a single object works
+# across kernel versions. The old build compiled the kernel headers for the
+# host target and then ran `llc -march=bpf` on the host IR; that path broke with
+# clang/LLVM 23, which turned the data-layout mismatch into a fatal error, and
+# it also failed to compile recent kernel headers for the host target (see
+# issue #1686). Compiling with `clang --target=bpf` against vmlinux.h avoids
+# both problems.
 #
-KERNEL_VER ?= $(shell find /lib/modules/* -maxdepth 1 \( -type d -o -type l \) \( -name "build" -o -name "source" \) | sort | tail -1 | cut -d/ -f4)
-ifeq ($(KERNEL_VER),)
-	$(error KERNEL_VER is missing.)
-endif
-KERNEL_DIR ?= $(shell find /lib/modules/$(KERNEL_VER) -maxdepth 1 \( -type d -o -type l \) \( -name "build" -o -name "source" \) | sort | tail -1)
-ifeq ($(KERNEL_DIR),)
-	$(error KERNEL_DIR is missing.)
-endif
-KERNEL_HEADERS ?= /usr/src/linux-headers-$(KERNEL_VER)/
-# use KERNEL_ARCH, as ARCH is being changed
+# Requirements:
+#   - clang (>= 12, for CO-RE)
+#   - bpftool (to generate vmlinux.h)
+#   - a kernel built with BTF (CONFIG_DEBUG_INFO_BTF=y) for the default
+#     VMLINUX_BTF, or pass VMLINUX_BTF=/path/to/vmlinux to use another kernel.
+
+CLANG       ?= clang
+BPFTOOL     ?= bpftool
+VMLINUX_BTF ?= /sys/kernel/btf/vmlinux
+# BPF instruction set. v1 is the most portable (oldest kernels); raise it
+# (v2/v3) to allow newer instructions if you only target newer kernels.
+MCPU        ?= v1
+
 KERNEL_ARCH ?= $(shell uname -m)
-KERNEL_6_19_CHECK = $(shell expr "$(KERNEL_VER)" \>= "6.19")
-CC = clang
-LLC ?= llc
-ARCH ?= $(shell uname -m)
 
-# as in /usr/src/linux-headers-*/arch/
-# TODO: extract correctly the archs, and add more if needed.
-ifeq ($(ARCH),x86_64)
-	ARCH := x86
-else ifeq ($(ARCH),i686)
-	ARCH := x86
-else ifeq ($(ARCH),armv7l)
-	ARCH := arm
-else ifeq ($(ARCH),armv8l)
-	ARCH := arm
-else ifeq ($(ARCH),aarch64)
-	ARCH := arm64
-else ifeq ($(ARCH),loongarch64)
-	ARCH := loongarch
-else ifeq ($(ARCH),riscv64)
-	ARCH := riscv
-else ifeq ($(ARCH),s390x)
-	ARCH := s390
-endif
-
-# https://best.openssf.org/Compiler-Hardening-Guides/Compiler-Options-Hardening-Guide-for-C-and-C++#tldr-what-compiler-options-should-i-use
-EXTRA_FLAGS = -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3
-
-ifeq ($(ARCH),arm)
-	# on previous archs, it fails with "SMP not supported on pre-ARMv6"
-	EXTRA_FLAGS += -D__LINUX_ARM_ARCH__=7
-endif
-# https://best.openssf.org/Compiler-Hardening-Guides/Compiler-Options-Hardening-Guide-for-C-and-C++#enable-control-flow-and-branch-protection-against-return-oriented-programming-and-jump-oriented-programming-attacks
+# __TARGET_ARCH_* selects the PT_REGS_* register layout in bpf_tracing.h.
+# ARCH_DEF sets the __x86_64__/__i386__/__arm__/__aarch64__ macro that the
+# programs test directly; clang --target=bpf does not define it.
 ifeq ($(KERNEL_ARCH),x86_64)
-	EXTRA_FLAGS += -fcf-protection=full
+	TARGET_ARCH := x86
+	ARCH_DEF := -D__x86_64__
+else ifeq ($(KERNEL_ARCH),i686)
+	TARGET_ARCH := x86
+	ARCH_DEF := -D__i386__
+else ifeq ($(KERNEL_ARCH),aarch64)
+	TARGET_ARCH := arm64
+	ARCH_DEF := -D__aarch64__
+else ifeq ($(KERNEL_ARCH),armv7l)
+	TARGET_ARCH := arm
+	ARCH_DEF := -D__arm__
+else ifeq ($(KERNEL_ARCH),armv8l)
+	TARGET_ARCH := arm
+	ARCH_DEF := -D__arm__
+else ifeq ($(KERNEL_ARCH),loongarch64)
+	TARGET_ARCH := loongarch
+else ifeq ($(KERNEL_ARCH),riscv64)
+	TARGET_ARCH := riscv
+else ifeq ($(KERNEL_ARCH),s390x)
+	TARGET_ARCH := s390
 endif
-ifeq ($(KERNEL_ARCH),aarch64)
-	EXTRA_FLAGS += -mbranch-protection=standard
-endif
-# https://lore.kernel.org/bpf/20251208130748.68371-1-qmo@kernel.org/
-ifeq ($(KERNEL_6_19_CHECK),1)
-	EXTRA_FLAGS += -Wno-microsoft-anon-tag -fms-extensions
-endif
-
-$(info ebpf_prog build env:)
-$(info ARCH           = $(ARCH))
-$(info KERNEL_VER     = $(KERNEL_VER))
-$(info KERNEL_DIR     = $(KERNEL_DIR))
-$(info KERNEL_HEADERS = $(KERNEL_HEADERS))
-$(info KERNEL_ARCH    = $(KERNEL_ARCH))
-$(info EXTRA_FLAGS    = $(EXTRA_FLAGS))
 
 SRC := $(wildcard *.c)
 BIN := $(SRC:.c=.o)
-CFLAGS = -I. \
-	-I$(KERNEL_HEADERS)/arch/$(ARCH)/include/generated/ \
-	-I$(KERNEL_HEADERS)/include \
-	-include $(KERNEL_DIR)/include/linux/kconfig.h \
-	-I$(KERNEL_DIR)/include \
-	-I$(KERNEL_DIR)/include/uapi \
-	-I$(KERNEL_DIR)/include/generated/uapi \
-	-I$(KERNEL_DIR)/arch/$(ARCH)/include \
-	-I$(KERNEL_DIR)/arch/$(ARCH)/include/generated \
-	-I$(KERNEL_DIR)/arch/$(ARCH)/include/uapi \
-	-I$(KERNEL_DIR)/arch/$(ARCH)/include/generated/uapi \
-	-I$(KERNEL_DIR)/tools/testing/selftests/bpf/ \
-	-D__KERNEL__ -D__BPF_TRACING__ -Wno-unused-value -Wno-pointer-sign \
-	-D__TARGET_ARCH_$(ARCH) -Wno-compare-distinct-pointer-types \
-	$(EXTRA_FLAGS) \
-	-Wunused \
-	-Wno-unused-value \
+
+CFLAGS = --target=bpf -D__TARGET_ARCH_$(TARGET_ARCH) $(ARCH_DEF) \
+	-mcpu=$(MCPU) -I. \
+	-Wall -Wno-unused-value -Wno-pointer-sign \
+	-Wno-compare-distinct-pointer-types \
 	-Wno-gnu-variable-sized-type-not-at-end \
 	-Wno-address-of-packed-member \
 	-Wno-tautological-compare \
-	-Wno-unknown-warning-option  \
-	-fno-stack-protector \
-	-g -O2 -emit-llvm
+	-Wno-unknown-warning-option \
+	-Wno-missing-declarations \
+	-fno-stack-protector -g -O2
+
+$(info ebpf_prog CO-RE build:)
+$(info   KERNEL_ARCH = $(KERNEL_ARCH))
+$(info   TARGET_ARCH = $(TARGET_ARCH))
+$(info   VMLINUX_BTF = $(VMLINUX_BTF))
+$(info   MCPU        = $(MCPU))
 
 all: $(BIN)
 
-%.bc: %.c
-	$(CC) $(CFLAGS) -c $<
+vmlinux.h:
+	$(BPFTOOL) btf dump file $(VMLINUX_BTF) format c > $@
 
-%.o: %.bc
-	$(LLC) -march=bpf -mcpu=generic -filetype=obj -o $@ $<
+$(BIN): %.o: %.c vmlinux.h
+	$(CLANG) $(CFLAGS) -c $< -o $@
 
 clean:
-	rm -f $(BIN)
+	rm -f $(BIN) vmlinux.h
 
 .SUFFIXES:
