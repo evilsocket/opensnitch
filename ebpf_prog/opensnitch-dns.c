@@ -88,7 +88,12 @@ struct {
     __uint(type, BPF_MAP_TYPE_LRU_HASH);
     __type(key, struct lookupKey);
     __type(value, char[252]); // nameLookupEvent.host
-    __uint(max_entries, 4096);
+    // LRU keyed by (process, address), sized to MAPSIZE, the per-protocol
+    // connection-tracking capacity: each tracked connection may need a
+    // looked-up name, and older entries are evicted beyond that. The previous
+    // 4096 was evicted while connections were still pending under load, so a
+    // name was missed and matching fell back to the global list.
+    __uint(max_entries, MAPSIZE);
 } lookups SEC(".maps");
 
 // Arguments of gethostbyname_r. The result only has the target, if it's a CNAME.
