@@ -336,7 +336,7 @@ func (c *Connection) Serialize() *protocol.Connection {
 		ProcessArgs:      c.Process.Args,
 		ProcessEnv:       c.Process.Env,
 		ProcessCwd:       c.Process.CWD,
-		ProcessChecksums: c.Process.Checksums,
+		ProcessChecksums: c.Process.GetChecksums(),
 		ProcessTree:      c.Process.Tree,
 	}
 }

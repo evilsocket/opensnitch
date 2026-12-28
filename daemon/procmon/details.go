@@ -504,6 +504,29 @@ func (p *Process) ChecksumsCount() int {
 	return len(p.Checksums)
 }
 
+// GetChecksums returns a copy of the process' checksums, taken under the lock.
+// Read the checksums through this (not the Checksums field directly) from
+// outside the procmon package: ComputeChecksum() writes the map under p.mu
+// while connections are served, so an unlocked read of the map races it.
+func (p *Process) GetChecksums() map[string]string {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	checksums := make(map[string]string, len(p.Checksums))
+	for algo, sum := range p.Checksums {
+		checksums[algo] = sum
+	}
+	return checksums
+}
+
+// GetChecksum returns one checksum of the process, taken under the lock. Use it
+// instead of GetChecksums() when only one algorithm is needed, to avoid copying
+// the whole map (see GetChecksums for why the lock is needed).
+func (p *Process) GetChecksum(algo string) string {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.Checksums[algo]
+}
+
 // ResetChecksums initializes checksums
 func (p *Process) ResetChecksums() {
 	p.mu.Lock()
@@ -514,8 +537,8 @@ func (p *Process) ResetChecksums() {
 // ComputeChecksums calculates the checksums of a the process path to the binary.
 // Users may want to use different hashing alogrithms.
 func (p *Process) ComputeChecksums(hashes map[string]uint) {
-	if p.IsAlive() && len(p.Checksums) > 0 {
-		log.Debug("process.ComputeChecksums() already hashed: %d, path: %s, %v", p.ID, p.Path, p.Checksums)
+	if p.IsAlive() && p.ChecksumsCount() > 0 {
+		log.Debug("process.ComputeChecksums() already hashed: %d, path: %s", p.ID, p.Path)
 		return
 	}
 
@@ -529,8 +552,11 @@ func (p *Process) ComputeChecksum(algo string) {
 	if p.Path == "" || p.Path == KernelConnection {
 		return
 	}
-	if p.Checksums[algo] != "" {
-		log.Debug("[hashing] %d already hasshed [%s]: %s\n", p.ID, algo, p.Checksums[algo])
+	p.mu.RLock()
+	existing := p.Checksums[algo]
+	p.mu.RUnlock()
+	if existing != "" {
+		log.Debug("[hashing] %d already hasshed [%s]: %s\n", p.ID, algo, existing)
 		return
 	}
 
@@ -574,10 +600,11 @@ func (p *Process) ComputeChecksum(algo string) {
 				log.Debug("[hashing] Unable to dump process memory: %s", err)
 				continue
 			}
+			sum := hex.EncodeToString(h.Sum(code))
 			p.mu.Lock()
-			p.Checksums[algo] = hex.EncodeToString(h.Sum(code))
+			p.Checksums[algo] = sum
 			p.mu.Unlock()
-			log.Debug("[hashing] memory region hashed, elapsed: %v ,Hash: %s, %s\n", time.Since(start), p.Checksums[algo], paths[i])
+			log.Debug("[hashing] memory region hashed, elapsed: %v ,Hash: %s, %s\n", time.Since(start), sum, paths[i])
 			code = nil
 			break
 		}
@@ -587,10 +614,11 @@ func (p *Process) ComputeChecksum(algo string) {
 			log.Debug("[hashing %s] Error copying data: %s", algo, err)
 			continue
 		}
+		sum := hex.EncodeToString(h.Sum(nil))
 		p.mu.Lock()
-		p.Checksums[algo] = hex.EncodeToString(h.Sum(nil))
+		p.Checksums[algo] = sum
 		p.mu.Unlock()
-		log.Debug("[hashing] elapsed: %v ,Hash: %s, %s\n", time.Since(start), p.Checksums[algo], paths[i])
+		log.Debug("[hashing] elapsed: %v ,Hash: %s, %s\n", time.Since(start), sum, paths[i])
 
 		break
 	}
