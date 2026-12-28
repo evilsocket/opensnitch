@@ -326,10 +326,10 @@ func (e *EventsStore) DelChecksumHash(hash string) {
 // the checksums computed yet, so when enabling compute them.
 func (e *EventsStore) SetComputeChecksums(compute bool) {
 	e.mu.Lock()
-	defer e.mu.Unlock()
 
 	if compute == e.checksumsEnabled {
 		log.Debug("SetComputeChecksums(), no changes (%v, %v)", e.checksumsEnabled, compute)
+		e.mu.Unlock()
 		return
 	}
 	e.checksumsEnabled = compute
@@ -341,13 +341,30 @@ func (e *EventsStore) SetComputeChecksums(compute bool) {
 			// copy, not on the loop variable, which is thrown away.
 			e.eventByPID[pid] = item
 		}
+		e.mu.Unlock()
 		return
 	}
+
+	// Collect the processes to hash and copy the hash list under the lock, then
+	// release it before hashing: ComputeChecksums() opens and reads each binary,
+	// which is slow, and holding e.mu across it blocks every other cache
+	// operation. The copies share the cached Checksums map, so the results still
+	// reach the stored items.
 	log.Debug("SetComputeChecksums() enabled, recomputing cached checksums")
+	procs := make([]Process, 0, len(e.eventByPID))
 	for _, item := range e.eventByPID {
 		if item.Proc.ChecksumsCount() == 0 {
-			item.Proc.ComputeChecksums(e.checksums)
+			procs = append(procs, item.Proc)
 		}
+	}
+	hashes := make(map[string]uint, len(e.checksums))
+	for algo, n := range e.checksums {
+		hashes[algo] = n
+	}
+	e.mu.Unlock()
+
+	for i := range procs {
+		procs[i].ComputeChecksums(hashes)
 	}
 }
 
