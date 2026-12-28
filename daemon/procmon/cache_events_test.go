@@ -2,6 +2,8 @@ package procmon
 
 import (
 	"os"
+	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -192,4 +194,78 @@ func BenchmarkIsNOTInStoreByPID(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		EventsCache.IsInStoreByPID(2)
 	}
+}
+
+// TestSetComputeChecksumsClearsCache checks that turning checksums off clears
+// the checksums already stored in the cache. The store keeps the Process by
+// value, so resetting only the loop variable left the cached checksums in
+// place, a silent no-op despite the "deleting saved checksums" log.
+func TestSetComputeChecksumsClearsCache(t *testing.T) {
+	e := NewEventsStore()
+	proc := NewProcess(ourPid, "")
+	proc.Path = "/proc/self/exe"
+	proc.Checksums = map[string]string{"md5": "0123456789abcdef"}
+	e.UpdateItem(proc)
+
+	e.SetComputeChecksums(true)
+	e.SetComputeChecksums(false)
+
+	item, found := e.IsInStoreByPID(ourPid)
+	if !found {
+		t.Fatalf("process %d not in the cache", ourPid)
+	}
+	if n := item.Proc.ChecksumsCount(); n != 0 {
+		t.Errorf("checksums not cleared from the cache: got %d, want 0", n)
+	}
+}
+
+// TestSetComputeChecksumsEnableDoesNotHoldLock checks that enabling checksums
+// does not hold e.mu while it hashes the cached binaries. A process whose path
+// is a FIFO with no writer makes ComputeChecksum block in os.Open; if e.mu were
+// held across the hashing, an unrelated cache call (Len) would block with it.
+func TestSetComputeChecksumsEnableDoesNotHoldLock(t *testing.T) {
+	fifo := filepath.Join(t.TempDir(), "fifo")
+	if err := syscall.Mkfifo(fifo, 0600); err != nil {
+		t.Fatalf("mkfifo: %s", err)
+	}
+	// On any exit, including a failed assertion, let the blocked hash goroutine
+	// finish instead of leaking: a non-blocking writer open unblocks the FIFO
+	// reader if one is still waiting, and is a no-op (ENXIO) once it is gone.
+	t.Cleanup(func() {
+		if f, err := os.OpenFile(fifo, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
+			f.Close()
+		}
+	})
+
+	e := NewEventsStore()
+	e.AddChecksumHash(HashMD5)
+	proc := NewProcess(ourPid, "")
+	proc.Path = fifo
+	proc.pathExe = fifo // the first path ComputeChecksum() opens; blocks with no writer
+	e.UpdateItem(proc)
+
+	enabled := make(chan struct{})
+	go func() {
+		e.SetComputeChecksums(true) // blocks in the hashing on the FIFO
+		close(enabled)
+	}()
+
+	// let the enable goroutine reach the blocking open
+	time.Sleep(100 * time.Millisecond)
+
+	got := make(chan int, 1)
+	go func() { got <- e.Len() }()
+	select {
+	case <-got:
+	case <-time.After(2 * time.Second):
+		t.Fatal("cache locked while enabling checksums: e.mu held across the hashing")
+	}
+
+	// unblock the hashing goroutine and let it finish
+	f, err := os.OpenFile(fifo, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatalf("open fifo for write: %s", err)
+	}
+	f.Close()
+	<-enabled
 }
