@@ -105,6 +105,7 @@ type Operator struct {
 	exitMonitorChan chan (struct{})
 	rangeMin        uint64
 	rangeMax        uint64
+	userID          string
 
 	Operand             Operand    `json:"operand"`
 	Data                string     `json:"data"`
@@ -155,8 +156,8 @@ func (o *Operator) Compile() error {
 			if err != nil {
 				return fmt.Errorf("user.name Operand error: %s", err)
 			}
-			o.cb = o.simpleCmp
-			o.Data = u.Uid
+			o.userID = u.Uid
+			o.cb = o.userNameCmp
 			return nil
 		} else if o.Operand == OpProcessHashMD5 || o.Operand == OpProcessHashSHA1 {
 			o.cb = o.hashCmp
@@ -288,6 +289,10 @@ func (o *Operator) simpleCmp(v string) bool {
 		return strings.EqualFold(v, o.Data)
 	}
 	return v == o.Data
+}
+
+func (o *Operator) userNameCmp(v string) bool {
+	return v == o.userID
 }
 
 func (o *Operator) reCmp(data string) bool {
